@@ -63,7 +63,8 @@ function start(): Slot {
     if (i >= 0) slots.splice(i, 1);
     const pending = slot.pending;
     slot.pending = undefined;
-    pending?.reject(error);
+    // A worker can throw anything, not only an Error.
+    pending?.reject(error instanceof Error ? error : new Error(`crypto worker failed: ${String(error)}`));
     pump();
   });
 
