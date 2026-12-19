@@ -1,0 +1,11 @@
+{
+  "name": "version",
+  "args": [
+    "--version"
+  ],
+  "input": "",
+  "configured": false,
+  "code": 0,
+  "stdout": "Frost version dev\n",
+  "stderr": ""
+}

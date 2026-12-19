@@ -1,0 +1,6 @@
+# Check out text with LF everywhere. The TUI embeds text assets, and a CRLF checkout (`core.autocrlf` on Windows) puts
+# carriage returns into its frames.
+* text=auto eol=lf
+
+*.wav binary
+*.ans -text

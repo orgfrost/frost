@@ -1,0 +1,12 @@
+{
+  "name": "bool-false",
+  "args": [
+    "backup",
+    "--dry-run=false"
+  ],
+  "input": "",
+  "configured": false,
+  "code": 1,
+  "stdout": "",
+  "stderr": "\nerror: Frost isn't set up yet, run `frost init`\n\n"
+}

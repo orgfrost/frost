@@ -1,0 +1,13 @@
+{
+  "name": "restore-target-empty",
+  "args": [
+    "restore",
+    "latest",
+    "--to="
+  ],
+  "input": "",
+  "configured": false,
+  "code": 1,
+  "stdout": "",
+  "stderr": "\nerror: specify a restore destination using --beside, --to <dir>, or --overwrite\n\n"
+}

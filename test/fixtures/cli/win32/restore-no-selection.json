@@ -1,0 +1,11 @@
+{
+  "name": "restore-no-selection",
+  "args": [
+    "restore"
+  ],
+  "input": "",
+  "configured": false,
+  "code": 1,
+  "stdout": "",
+  "stderr": "\nerror: specify the target snapshot to restore, e.g., `frost restore latest`\n\n"
+}

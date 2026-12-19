@@ -1,0 +1,11 @@
+{
+  "name": "update-dev",
+  "args": [
+    "update"
+  ],
+  "input": "",
+  "configured": false,
+  "code": 1,
+  "stdout": "",
+  "stderr": "\nerror: this Frost build comes from source and cannot update itself. Rebuild from source or reinstall via the official package: https://github.com/orgfrost/frost#install\n\n"
+}

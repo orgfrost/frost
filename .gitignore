@@ -1,0 +1,23 @@
+# Local secrets and signing keys
+.env
+*.pem
+*.key
+*.p12
+*.pfx
+frost-release*
+
+# Editors, agents and working notes
+.vscode/
+.idea/
+.claude/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Generated: dependencies, build output, scratch work and release artifacts
+node_modules/
+/dist/
+/.work/
+/releases/
+*.cpuprofile

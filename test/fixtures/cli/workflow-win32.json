@@ -1,0 +1,538 @@
+[
+  {
+    "name": "init-wrong-check-eof",
+    "args": [
+      "init"
+    ],
+    "input": "2\n\u003cendpoint\u003e\nus-east-1\nbackups\n\nAKID\nSECRET\n\u003csrc\u003e\n*.tmp\ny\n6h\n\nwrong\nwords\n",
+    "output": "\n┌  Frost setup\n│\n│  Where would you like to store your backups?\n│    [1] Permafrost (one access key, nothing else to set up)\n│    [2] S3-compatible bucket (AWS, Backblaze B2, Cloudflare R2, Wasabi, Ceph, ...)\n│    [3] Self-hosted (your server over SSH)\n│    [4] Local drive (USB or internal disk)\n│  \u003e │    Endpoint (e.g. s3.us-east-1.amazonaws.com) │    Region (blank if your server or provider doesn't use one) │    Bucket │    Folder inside the bucket (/ for the top level) [frost] │    Access key ID │    Secret access key │  Connecting ... ok\n│\n│  Folders to back up (full paths, comma separated) │  Skip files matching (comma separated, - for none) [.DS_Store, Thumbs.db, *.tmp, *.swp, node_modules, .cache] │\n│  Back up automatically? [Y/n] │  How often? (hourly, 2h, 3h, 4h, 6h, 8h, 12h, daily, weekly) [daily] │\n├  your recovery phrase\n│\n│   1. abandon    7. abandon   13. abandon   19. abandon\n│   2. abandon    8. abandon   14. abandon   20. abandon\n│   3. abandon    9. abandon   15. abandon   21. abandon\n│   4. abandon   10. abandon   16. abandon   22. abandon\n│   5. abandon   11. abandon   17. abandon   23. abandon\n│   6. abandon   12. abandon   18. abandon   24. art\n│\n│  Write down these 24 words and store them in a secure location.\n│  This phrase is required to restore your files if this machine is lost or replaced.\n│  Your storage provider and the developers cannot recover these words for you.\n│\n│  Press Enter once you have saved them securely. │  Verification step: enter word #3: │  Enter word #18: ▲  That doesn't match.\n│  See the words again? [Y/n] ",
+    "error": "no answer (input closed)",
+    "version": "dev"
+  },
+  {
+    "name": "init-new",
+    "args": [
+      "init"
+    ],
+    "input": "2\n\u003cendpoint\u003e\nus-east-1\nbackups\n\nAKID\nSECRET\n\u003csrc\u003e\n*.tmp\ny\n6h\n\nabandon\nabandon\n",
+    "output": "\n┌  Frost setup\n│\n│  Where would you like to store your backups?\n│    [1] Permafrost (one access key, nothing else to set up)\n│    [2] S3-compatible bucket (AWS, Backblaze B2, Cloudflare R2, Wasabi, Ceph, ...)\n│    [3] Self-hosted (your server over SSH)\n│    [4] Local drive (USB or internal disk)\n│  \u003e │    Endpoint (e.g. s3.us-east-1.amazonaws.com) │    Region (blank if your server or provider doesn't use one) │    Bucket │    Folder inside the bucket (/ for the top level) [frost] │    Access key ID │    Secret access key │  Connecting ... ok\n│\n│  Folders to back up (full paths, comma separated) │  Skip files matching (comma separated, - for none) [.DS_Store, Thumbs.db, *.tmp, *.swp, node_modules, .cache] │\n│  Back up automatically? [Y/n] │  How often? (hourly, 2h, 3h, 4h, 6h, 8h, 12h, daily, weekly) [daily] │\n├  your recovery phrase\n│\n│   1. abandon    7. abandon   13. abandon   19. abandon\n│   2. abandon    8. abandon   14. abandon   20. abandon\n│   3. abandon    9. abandon   15. abandon   21. abandon\n│   4. abandon   10. abandon   16. abandon   22. abandon\n│   5. abandon   11. abandon   17. abandon   23. abandon\n│   6. abandon   12. abandon   18. abandon   24. art\n│\n│  Write down these 24 words and store them in a secure location.\n│  This phrase is required to restore your files if this machine is lost or replaced.\n│  Your storage provider and the developers cannot recover these words for you.\n│\n│  Press Enter once you have saved them securely. │  Verification step: enter word #3: │  Enter word #18: ●  Correct.\n│\n│  config       \u003cconfig\u003e\\config.toml\n│  key          \u003cconfig\u003e\\key (readable only by you)\n│  schedule     6h via test scheduler\n│\n└  Frost is set up. Preview your first backup using 'frost backup --dry-run', or begin the backup with 'frost backup'.\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "config-connected",
+    "args": [
+      "config"
+    ],
+    "input": "",
+    "output": "\n┌  config  \u003cconfig\u003e\\config.toml\n│\n│  exclude                       *.tmp\n│  paths                         \u003csrc\u003e\n│  schedule.catch_up             true\n│  schedule.day                  sunday\n│  schedule.enabled              true\n│  schedule.every                6h\n│  schedule.time                 15:00\n│  storage.backend               s3\n│  storage.local.path            not set\n│  storage.permafrost.token      not set\n│  storage.permafrost.url        not set\n│  storage.s3.access_key_id      AKID\n│  storage.s3.bucket             backups\n│  storage.s3.endpoint           \u003cendpoint\u003e\n│  storage.s3.insecure           false\n│  storage.s3.prefix             frost\n│  storage.s3.region             us-east-1\n│  storage.s3.secret_access_key  ********\n│  storage.sftp.host             not set\n│  storage.sftp.path             frost\n│  storage.sftp.port             0\n│  update.auto                   true\n│  verify.sample                 20\n│\n└  Change one with frost config set \u003ckey\u003e \u003cvalue\u003e.\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "status-never",
+    "args": [
+      "status"
+    ],
+    "input": "",
+    "output": "\n┌  Frost  dev  s3://backups/frost/  key 6f154dc10058\n│\n│  last backup  never\n│  next backup  soon  6h via test scheduler\n│  health       not checked yet\n│  updates      not for development builds\n│\n└  No snapshots yet. Run frost backup.\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "key-show-cancel",
+    "args": [
+      "key",
+      "show"
+    ],
+    "input": "no\n",
+    "output": "\n┌  recovery phrase\n│\n▲  Anyone with access to this recovery phrase can decrypt your backups.\n│  Ensure your screen is private and not being shared before proceeding.\n│  Type show to continue: ",
+    "error": "cancelled",
+    "version": "dev"
+  },
+  {
+    "name": "key-show-eof",
+    "args": [
+      "key",
+      "show"
+    ],
+    "input": "",
+    "output": "\n┌  recovery phrase\n│\n▲  Anyone with access to this recovery phrase can decrypt your backups.\n│  Ensure your screen is private and not being shared before proceeding.\n│  Type show to continue: ",
+    "error": "no answer (input closed)\ncancelled",
+    "version": "dev"
+  },
+  {
+    "name": "key-show",
+    "args": [
+      "key",
+      "show"
+    ],
+    "input": "show\n",
+    "output": "\n┌  recovery phrase\n│\n▲  Anyone with access to this recovery phrase can decrypt your backups.\n│  Ensure your screen is private and not being shared before proceeding.\n│  Type show to continue: │\n│   1. abandon    7. abandon   13. abandon   19. abandon\n│   2. abandon    8. abandon   14. abandon   20. abandon\n│   3. abandon    9. abandon   15. abandon   21. abandon\n│   4. abandon   10. abandon   16. abandon   22. abandon\n│   5. abandon   11. abandon   17. abandon   23. abandon\n│   6. abandon   12. abandon   18. abandon   24. art\n│\n└  key fingerprint 6f154dc10058\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "key-verify",
+    "args": [
+      "key",
+      "verify"
+    ],
+    "input": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art\n",
+    "output": "\n┌  key verify\n│\n│  Recovery phrase: ●  valid phrase  fingerprint 6f154dc10058\n●  matches the key on this machine\n●  opens the repository at s3://backups/frost/\n│\n└  The phrase checks out.\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "key-verify-invalid-word",
+    "args": [
+      "key",
+      "verify"
+    ],
+    "input": "notaword\n",
+    "output": "\n┌  key verify\n│\n│  Recovery phrase: ",
+    "error": "entered 1 word, but a recovery phrase must contain exactly 24 words",
+    "version": "dev"
+  },
+  {
+    "name": "key-verify-checksum",
+    "args": [
+      "key",
+      "verify"
+    ],
+    "input": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \n",
+    "output": "\n┌  key verify\n│\n│  Recovery phrase: ",
+    "error": "all words are valid individually, but together they do not form a valid recovery phrase; check their order and spelling",
+    "version": "dev"
+  },
+  {
+    "name": "key-import-same",
+    "args": [
+      "key",
+      "import"
+    ],
+    "input": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art\n",
+    "output": "\n┌  key import\n│\n│  Recovery phrase: └  That's already the key on this machine.\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "key-verify-other",
+    "args": [
+      "key",
+      "verify"
+    ],
+    "input": "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo vote\n",
+    "output": "\n┌  key verify\n│\n│  Recovery phrase: ●  valid phrase  fingerprint 042ed2fec1f0\n■  doesn't match the key on this machine (6f154dc10058)\n■  doesn't open the repository at s3://backups/frost/\n",
+    "error": "key doesn't match",
+    "version": "dev"
+  },
+  {
+    "name": "key-import-other",
+    "args": [
+      "key",
+      "import"
+    ],
+    "input": "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo vote\n",
+    "output": "\n┌  key import\n│\n│  Recovery phrase: ",
+    "error": "this phrase can't open s3://backups/frost/: this key doesn't match the repository",
+    "version": "dev"
+  },
+  {
+    "name": "backup-dry-fresh",
+    "args": [
+      "backup",
+      "--dry-run"
+    ],
+    "input": "",
+    "output": "\n┌  dry run  s3://backups/frost/\n│\n│  files        1 (8 B)\n│\n│  Would upload new data from 1 file:\n│\n│         8 B  \u003csrc\u003e\\todo.txt\n│\n│  total        8 B new, in 1 chunks, out of 8 B scanned\n│\n└  Nothing was uploaded. Run without the --dry-run flag to perform the backup.\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "backup-fresh",
+    "args": [
+      "backup"
+    ],
+    "input": "",
+    "output": "\n┌  backup  s3://backups/frost/\n│\n│  files        1 (8 B)\n│  new data     8 B in 1 chunks (50 B uploaded after compression)\n│  verified     ok, 3 random objects re-downloaded and checked\n│\n└  Saved snapshot \u003csnapshot1\u003e\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "backup-unchanged",
+    "args": [
+      "backup"
+    ],
+    "input": "",
+    "output": "\n┌  backup  s3://backups/frost/\n│\n│  files        1 (8 B)\n│  verified     ok \u003cage\u003e ago, 3 objects checked\n│\n└  Already backed up. No changes detected since snapshot \u003csnapshot1\u003e, saved \u003cage\u003e ago.\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "backup-dry-unchanged",
+    "args": [
+      "backup",
+      "--dry-run"
+    ],
+    "input": "",
+    "output": "\n┌  dry run  s3://backups/frost/\n│\n│  files        1 (8 B)\n│\n└  No changes detected since snapshot \u003csnapshot1\u003e (saved \u003cage\u003e ago); nothing to back up.\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "status-saved",
+    "args": [
+      "status"
+    ],
+    "input": "",
+    "output": "\n┌  Frost  dev  s3://backups/frost/  key 6f154dc10058\n│\n│  last backup  ok \u003cage\u003e ago, nothing new since \u003csnapshot1\u003e\n│  next backup  ~in \u003cduration\u003e  6h via test scheduler\n│  health       ok 3 objects checked \u003cage\u003e ago\n│  updates      not for development builds\n│  protected    1 files, 8 B, in 1 snapshot\n│\n├  snapshots\n│\n│  snapshot             taken                  files         size          new\n│  \u003csnapshot1\u003e    \u003cdate\u003e           1          8 B          8 B\n└\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "backup-dry-changes",
+    "args": [
+      "backup",
+      "--dry-run"
+    ],
+    "input": "",
+    "output": "\n┌  dry run  s3://backups/frost/\n│\n│  changes      1 added, 1 changed\n│  files        2 (17 B)\n│\n│  Would upload new data from 2 files:\n│\n│         5 B  \u003csrc\u003e\\new.txt\n│        12 B  \u003csrc\u003e\\todo.txt\n│\n│  total        17 B new, in 2 chunks, out of 17 B scanned\n│\n└  Nothing was uploaded. Run without the --dry-run flag to perform the backup.\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "backup-changes",
+    "args": [
+      "backup"
+    ],
+    "input": "",
+    "output": "\n┌  backup  s3://backups/frost/\n│\n│  changes      1 added, 1 changed\n│  files        2 (17 B)\n│  new data     17 B in 2 chunks (101 B uploaded after compression)\n│  verified     ok, 6 random objects re-downloaded and checked\n│\n└  Saved snapshot \u003csnapshot2\u003e\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "backup-deletion",
+    "args": [
+      "backup"
+    ],
+    "input": "",
+    "output": "\n┌  backup  s3://backups/frost/\n│\n│  changes      1 removed\n│  files        1 (12 B)\n│  new data     none\n│  verified     ok, 7 random objects re-downloaded and checked\n│\n└  Saved snapshot \u003csnapshot3\u003e\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "restore-overwrite-cancel",
+    "args": [
+      "restore",
+      "latest",
+      "--overwrite"
+    ],
+    "input": "n\n",
+    "output": "\n┌  restore \u003csnapshot3\u003e  \u003cdate\u003e (\u003cage\u003e ago)\n│\n│  paths        everything\n▲  into         original locations (existing files will be replaced)\n│\n│  Go ahead? [y/N] ",
+    "error": "cancelled",
+    "version": "dev"
+  },
+  {
+    "name": "restore-overwrite-eof",
+    "args": [
+      "restore",
+      "latest",
+      "--overwrite"
+    ],
+    "input": "",
+    "output": "\n┌  restore \u003csnapshot3\u003e  \u003cdate\u003e (\u003cage\u003e ago)\n│\n│  paths        everything\n▲  into         original locations (existing files will be replaced)\n│\n│  Go ahead? [y/N] ",
+    "error": "no answer (input closed)\ncancelled",
+    "version": "dev"
+  },
+  {
+    "name": "restore-overwrite",
+    "args": [
+      "restore",
+      "latest",
+      "--overwrite"
+    ],
+    "input": "y\n",
+    "output": "\n┌  restore \u003csnapshot3\u003e  \u003cdate\u003e (\u003cage\u003e ago)\n│\n│  paths        everything\n▲  into         original locations (existing files will be replaced)\n│\n│  Go ahead? [y/N] │\n└  Restored 1 files (12 B), every chunk checked against its hash.\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "restore-to",
+    "args": [
+      "restore",
+      "latest",
+      "--to",
+      "\u003ctarget\u003e"
+    ],
+    "input": "",
+    "output": "\n┌  restore \u003csnapshot3\u003e  \u003cdate\u003e (\u003cage\u003e ago)\n│\n│  paths        \u003csrc\u003e\n│  into         \u003ctarget\u003e\\frost-restore-\u003csnapshot3\u003e\n│\n└  Restored 1 files (12 B), every chunk checked against its hash.\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "restore-beside",
+    "args": [
+      "restore",
+      "latest",
+      "--beside"
+    ],
+    "input": "",
+    "output": "\n┌  restore \u003csnapshot3\u003e  \u003cdate\u003e (\u003cage\u003e ago)\n│\n│  paths        \u003csrc\u003e\n│  into         \u003cparent\u003e\\frost-restore-\u003csnapshot3\u003e\n│\n└  Restored 1 files (12 B), every chunk checked against its hash.\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "status-verify",
+    "args": [
+      "status",
+      "--verify"
+    ],
+    "input": "",
+    "output": "\n┌  Frost  dev  s3://backups/frost/  key 6f154dc10058\n│\n│  Checking 20 random chunks... done\n│\n│  last backup  ok \u003cage\u003e ago  \u003csnapshot3\u003e\n│  next backup  ~in \u003cduration\u003e  6h via test scheduler\n│  health       ok 7 objects checked \u003cage\u003e ago\n│  updates      not for development builds\n│  protected    1 files, 12 B, in 3 snapshots\n│\n├  snapshots\n│\n│  snapshot                 taken                  files         size          new\n│  \u003csnapshot3\u003e    \u003cdate\u003e           1         12 B          0 B\n│  \u003csnapshot2\u003e      \u003cdate\u003e           2         17 B         17 B\n│  \u003csnapshot1\u003e        \u003cdate\u003e           1          8 B          8 B\n└\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "status-warning",
+    "args": [
+      "status"
+    ],
+    "input": "",
+    "output": "\n┌  Frost  dev  s3://backups/frost/  key 6f154dc10058\n│\n▲  last backup  ok, but not found: \u003csrc\u003e\\missing; 12 items couldn't be read; 2 busy files kept their previous copy \u003cage\u003e ago  \u003csnapshot3\u003e\n│  next backup  ~in \u003cduration\u003e  6h via test scheduler\n│  health       ok 7 objects checked \u003cage\u003e ago\n│  updates      not for development builds\n│  protected    1 files, 12 B, in 3 snapshots\n│\n├  snapshots\n│\n│  snapshot                 taken                  files         size          new\n│  \u003csnapshot3\u003e    \u003cdate\u003e           1         12 B          0 B\n│  \u003csnapshot2\u003e      \u003cdate\u003e           2         17 B         17 B\n│  \u003csnapshot1\u003e        \u003cdate\u003e           1          8 B          8 B\n└\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "status-failed",
+    "args": [
+      "status"
+    ],
+    "input": "",
+    "output": "\n┌  Frost  dev  s3://backups/frost/  key 6f154dc10058\n│\n■  last backup  failed \u003cage\u003e ago: storage refused\n│  next backup  ~in \u003cduration\u003e  6h via test scheduler\n│  health       ok 7 objects checked \u003cage\u003e ago\n│  updates      not for development builds\n│  protected    1 files, 12 B, in 3 snapshots\n│\n├  snapshots\n│\n│  snapshot                 taken                  files         size          new\n│  \u003csnapshot3\u003e    \u003cdate\u003e           1         12 B          0 B\n│  \u003csnapshot2\u003e      \u003cdate\u003e           2         17 B         17 B\n│  \u003csnapshot1\u003e        \u003cdate\u003e           1          8 B          8 B\n└\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "config-set-interval",
+    "args": [
+      "config",
+      "set",
+      "schedule.every",
+      "daily"
+    ],
+    "input": "",
+    "output": "\n┌  config  \u003cconfig\u003e\\config.toml\n│\n│  schedule.every  6h to daily\n│\n└  Saved. Scheduled job updated: daily.\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "status-schedule-missing",
+    "args": [
+      "status"
+    ],
+    "input": "",
+    "output": "\n┌  Frost  dev  s3://backups/frost/  key 6f154dc10058\n│\n■  last backup  failed \u003cage\u003e ago: storage refused\n▲  next backup  scheduled job missing; run `frost init` or `frost config set schedule.enabled true`\n│  health       ok 7 objects checked \u003cage\u003e ago\n│  updates      not for development builds\n│  protected    1 files, 12 B, in 3 snapshots\n│\n├  snapshots\n│\n│  snapshot                 taken                  files         size          new\n│  \u003csnapshot3\u003e    \u003cdate\u003e           1         12 B          0 B\n│  \u003csnapshot2\u003e      \u003cdate\u003e           2         17 B         17 B\n│  \u003csnapshot1\u003e        \u003cdate\u003e           1          8 B          8 B\n└\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "config-reinstall-schedule",
+    "args": [
+      "config",
+      "set",
+      "schedule.enabled",
+      "true"
+    ],
+    "input": "",
+    "output": "\n┌  config  \u003cconfig\u003e\\config.toml\n│\n└  Scheduled job reinstalled. schedule.enabled was already set to this value, but the scheduled job was missing.\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "config-reinstall-failed",
+    "args": [
+      "config",
+      "set",
+      "schedule.enabled",
+      "true"
+    ],
+    "input": "",
+    "output": "\n┌  config  \u003cconfig\u003e\\config.toml\n│\n",
+    "error": "the scheduled job is missing, and reinstalling it failed: scheduler refused",
+    "version": "dev"
+  },
+  {
+    "name": "config-edit-reject",
+    "args": [
+      "config",
+      "edit",
+      "go"
+    ],
+    "input": "no\n",
+    "output": "\n┌  config  \u003cconfig\u003e\\config.toml\n│\n│  Opened config.toml in go. Save your changes, then close go to continue.\n│\n│  schedule.every  daily to 6h\n│\n│  Type yes to save: ",
+    "error": "cancelled, nothing was saved",
+    "version": "dev"
+  },
+  {
+    "name": "config-edit-save",
+    "args": [
+      "config",
+      "edit",
+      "go"
+    ],
+    "input": "yes\n",
+    "output": "\n┌  config  \u003cconfig\u003e\\config.toml\n│\n│  Opened config.toml in go. Save your changes, then close go to continue.\n│\n│  schedule.every  daily to 6h\n│\n│  Type yes to save: │\n└  Saved. Scheduled job updated: 6h.\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "config-edit-unchanged",
+    "args": [
+      "config",
+      "edit",
+      "go"
+    ],
+    "input": "\n",
+    "output": "\n┌  config  \u003cconfig\u003e\\config.toml\n│\n│  Opened config.toml in go. Save your changes, then close go to continue.\n│\n│  go did not wait for editing to finish. Save and close config.toml, then press Enter. └  No changes, so nothing was saved.\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "config-get-paths",
+    "args": [
+      "config",
+      "get",
+      "paths"
+    ],
+    "input": "",
+    "output": "\u003csrc\u003e\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "backup-scheduled",
+    "args": [
+      "backup",
+      "--scheduled",
+      "--log-file",
+      "\u003ccache\u003e\\reference.log"
+    ],
+    "input": "",
+    "output": "[\u003ctime\u003e] scheduled backup starting\n\n┌  backup  s3://backups/frost/\n│\n│  files        1 (12 B)\n│  verified     ok \u003cage\u003e ago, 7 objects checked\n│\n└  Already backed up. No changes detected since snapshot \u003csnapshot3\u003e, saved \u003cage\u003e ago.\n\n",
+    "error": "",
+    "version": "dev"
+  },
+  {
+    "name": "status-verification-failed",
+    "args": [
+      "status",
+      "--verify"
+    ],
+    "input": "",
+    "output": "\n┌  Frost  dev  s3://backups/frost/  key 6f154dc10058\n│\n│  Checking 20 random chunks... done\n│\n│  last backup  ok \u003cage\u003e ago, nothing new since \u003csnapshot3\u003e\n│  next backup  ~in \u003cduration\u003e  6h via test scheduler\n■  health       1 of 7 checks failed \u003cage\u003e ago\n│               chunk 08265e39e0b2: decryption failed: wrong key or corrupted data\n│               Run a new backup to upload missing data, followed by `frost status --verify`.\n│  updates      not for development builds\n│  protected    1 files, 12 B, in 3 snapshots\n│\n├  snapshots\n│\n│  snapshot                 taken                  files         size          new\n│  \u003csnapshot3\u003e    \u003cdate\u003e           1         12 B          0 B\n│  \u003csnapshot2\u003e      \u003cdate\u003e           2         17 B         17 B\n│  \u003csnapshot1\u003e        \u003cdate\u003e           1          8 B          8 B\n└\n\n",
+    "error": "verification failed",
+    "version": "dev"
+  },
+  {
+    "name": "backup-repair",
+    "args": [
+      "backup"
+    ],
+    "input": "",
+    "output": "\n┌  backup  s3://backups/frost/\n│\n│  files        1 (12 B)\n■  verified     failed, 1 of 7 checks didn't pass:\n│                 chunk 08265e39e0b2: decryption failed: wrong key or corrupted data\n",
+    "error": "verification failed, see `frost status`",
+    "version": "dev"
+  },
+  {
+    "name": "update-check",
+    "args": [
+      "update",
+      "--check"
+    ],
+    "input": "",
+    "output": "\n┌  new release  v0.2.0, you have v0.1.0\n│\n│  notes        https://example.com/v0.2.0\n│\n└  Install it with frost update\n\n",
+    "error": "",
+    "version": "v0.1.0"
+  },
+  {
+    "name": "update-install",
+    "args": [
+      "update"
+    ],
+    "input": "",
+    "output": "\n┌  new release  v0.2.0, you have v0.1.0\n│\n│  notes        https://example.com/v0.2.0\n│  download     frost_x.tar.gz\n│  installed    ok /opt/frost/bin/frost\n│\n└  Updated to Frost v0.2.0\n\n",
+    "error": "",
+    "version": "v0.1.0"
+  },
+  {
+    "name": "status-update-available",
+    "args": [
+      "status"
+    ],
+    "input": "",
+    "output": "\n┌  Frost  v0.1.0  s3://backups/frost/  key 6f154dc10058\n│\n│  last backup  ok \u003cage\u003e ago, nothing new since \u003csnapshot3\u003e\n│  next backup  ~in \u003cduration\u003e  6h via test scheduler\n■  health       1 of 7 checks failed \u003cage\u003e ago\n│               chunk 08265e39e0b2: decryption failed: wrong key or corrupted data\n│               Run a new backup to upload missing data, followed by `frost status --verify`.\n│  updates      automatic, v0.2.0 installs after the next backup\n│  protected    1 files, 12 B, in 3 snapshots\n│\n├  snapshots\n│\n│  snapshot                 taken                  files         size          new\n│  \u003csnapshot3\u003e    \u003cdate\u003e           1         12 B          0 B\n│  \u003csnapshot2\u003e      \u003cdate\u003e           2         17 B         17 B\n│  \u003csnapshot1\u003e        \u003cdate\u003e           1          8 B          8 B\n└\n\n",
+    "error": "",
+    "version": "v0.1.0"
+  },
+  {
+    "name": "update-unwritable",
+    "args": [
+      "update"
+    ],
+    "input": "",
+    "output": "",
+    "error": "installation is read-only",
+    "version": "v0.1.0"
+  },
+  {
+    "name": "update-install-failed",
+    "args": [
+      "update"
+    ],
+    "input": "",
+    "output": "\n┌  new release  v0.2.0, you have v0.1.0\n│\n│  notes        https://example.com/v0.2.0\n│  download     frost_x.tar.gz\n",
+    "error": "installation refused",
+    "version": "v0.1.0"
+  },
+  {
+    "name": "update-none",
+    "args": [
+      "update"
+    ],
+    "input": "",
+    "output": "\nFrost v0.1.0, no releases have been published yet\n\n",
+    "error": "",
+    "version": "v0.1.0"
+  },
+  {
+    "name": "update-current",
+    "args": [
+      "update"
+    ],
+    "input": "",
+    "output": "\nFrost v0.1.0 is the latest release\n\n",
+    "error": "",
+    "version": "v0.1.0"
+  },
+  {
+    "name": "update-fetch-failed",
+    "args": [
+      "update"
+    ],
+    "input": "",
+    "output": "",
+    "error": "release server refused",
+    "version": "v0.1.0"
+  },
+  {
+    "name": "update-path-failed",
+    "args": [
+      "update"
+    ],
+    "input": "",
+    "output": "",
+    "error": "can't find the Frost binary: installation missing",
+    "version": "v0.1.0"
+  }
+]
