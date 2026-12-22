@@ -183,12 +183,20 @@ test(
       else process.env.FROST_CONFIG_DIR = saved;
       await rm(folder, { recursive: true, force: true });
     });
-    const file = path.join(folder, 'key');
-    await writePrivate(file, 'words', true);
-    assert.equal(await readFile(file, 'utf8'), 'words');
-    const { stdout } = spawnSync('icacls', [file], { encoding: 'utf8', windowsHide: true });
-    assert.equal(stdout.match(/:\([A-Z(),]+\)/g)?.length, 1, stdout);
-    assert.match(stdout, /:\(F\)/);
+    const icacls = (...args: string[]) => spawnSync('icacls', args, { encoding: 'utf8', windowsHide: true }).stdout;
+    const check = async (name: string) => {
+      const file = path.join(folder, name);
+      await writePrivate(file, 'words', true);
+      assert.equal(await readFile(file, 'utf8'), 'words');
+      const entries = icacls(file);
+      assert.equal(entries.match(/:\([A-Z(),]+\)/g)?.length, 1, entries);
+      assert.match(entries, /:\(F\)/);
+    };
+    await check('inherited');
+
+    // In a folder that passes no permissions down, Windows gives a new file entries of its own.
+    icacls(folder, '/inheritance:r', '/grant:r', os.userInfo().username + ':F');
+    await check('defaults');
   },
 );
 

@@ -11,9 +11,12 @@ const system = (name: string) => path.join(process.env.SystemRoot || 'C:\\Window
 export const ownerOnlyFolder = (folder: string, runner: Runner = run, platform = process.platform): Promise<void> =>
   ownerOnly(folder, '(OI)(CI)F', runner, platform);
 
-// Does the same for one file.
-export const ownerOnlyFile = (file: string, runner: Runner = run, platform = process.platform): Promise<void> =>
-  ownerOnly(file, 'F', runner, platform);
+// Does the same for one new, still empty file. Windows can give a new file entries of its own, which only a reset clears.
+export async function ownerOnlyFile(file: string, runner: Runner = run, platform = process.platform): Promise<void> {
+  if (platform !== 'win32') return;
+  await checked(runner, system('icacls.exe'), [file, '/reset', '/q']);
+  await ownerOnly(file, 'F', runner, platform);
+}
 
 async function ownerOnly(target: string, rights: string, runner: Runner, platform: NodeJS.Platform): Promise<void> {
   if (platform !== 'win32') return;
