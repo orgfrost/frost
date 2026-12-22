@@ -23,7 +23,7 @@
 
 ---
 
-Frost backs up your folders to your own server over SSH, a local drive, S3-compatible storage or [Permafrost](docs/PERMAFROST.md), and encrypts everything on your machine before it's stored. Releases include their runtime, so you don't need to install Node.js. Backups run from your OS scheduler, and `frost browse` opens your snapshots in the terminal.
+Frost backs up your files and folders to your own server over SSH, a local drive, S3-compatible storage or [Permafrost](docs/PERMAFROST.md), and encrypts everything on your machine before it's stashed. Releases include their runtime, so you don't need to install Node.js. Backups run from your OS scheduler, and `frost browse` opens your snapshots in the terminal.
 
 ## Install
 
@@ -57,7 +57,7 @@ Learn how to use Frost at [getfro.st/help](https://getfro.st/help).
 
 ## Contributing
 
-Contributions are welcome. Small fixes can go straight to a pull request, and anything bigger starts with an issue so we can agree on the approach first. **Read [CONTRIBUTING.md](docs/CONTRIBUTING.md) before you start.** It covers the process and the rules every change has to follow.
+Contributions are welcome. Small fixes can go straight to a pull request and anything bigger requires an issue so we can agree on the approach first. **Read [CONTRIBUTING.md](docs/CONTRIBUTING.md) before you start.** It covers the process and the rules any change has to follow.
 
 **Report security problems privately, never in a public issue.** [SECURITY.md](docs/SECURITY.md#reporting-a-vulnerability) explains how.
 
@@ -96,7 +96,7 @@ To work on the TUI without storage or a key, run `npm run demo` after building. 
 | Flag | Shows |
 |---|---|
 | `-setup` | The `frost init` screens instead of the browser |
-| `-latency 400ms` | Slow storage, so you can see the loading states |
+| `-latency 400ms` | Emulates slow storage |
 | `-empty` | A repository with no snapshots |
 | `-broken` | A failed backup and a failed health check |
 
