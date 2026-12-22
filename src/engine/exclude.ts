@@ -96,7 +96,8 @@ export class Excluder {
   match(p: string): boolean {
     if (!this.names.length && !this.paths.length) return false;
     p = slash(p);
-    if (this.names.some(match => match(path.posix.basename(p)))) return true;
+    const name = path.posix.basename(p);
+    if (this.names.some(match => match(name))) return true;
 
     // Tests the path itself, then each parent folder up to the root.
     for (const match of this.paths)

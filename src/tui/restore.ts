@@ -3,9 +3,10 @@
 
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
+import { asError } from '../core/errors.js';
 import { commonDir, restoreBase, restoreRel, isRoot } from '../core/snapshot.js';
 import { ago, localTime } from '../core/time.js';
-import { restoreFolderName } from '../engine/restore.js';
+import { restoreFolderName, skippedHint } from '../engine/restore.js';
 import { humanBytes, printable, truncate, width } from '../ui/text.js';
 import type { BrowserModel, BrowserDeps } from './browser.js';
 import { Form, inputBox } from './input.js';
@@ -181,9 +182,6 @@ export class RestoreState {
     }
   }
 }
-
-// Turns anything thrown into an `Error`, so its message can be shown.
-export const asError = (e: unknown): Error => (e instanceof Error ? e : new Error(String(e)));
 
 function restoreTitle(rs: RestoreState): string {
   return rs.files === 0
@@ -387,7 +385,26 @@ export function restoreContent(m: BrowserModel): string {
         to,
         fill(w),
       );
-      paragraph('dim', 'All data was successfully decrypted and verified.');
+
+      // Every item left out is listed with its reason. The dialog scrolls when they don't fit.
+      const skipped = rs.res.skipped ?? [];
+      if (!skipped.length) paragraph('dim', 'All data was successfully decrypted and verified.');
+      else {
+        paragraph(
+          'caution',
+          skipped.length === 1 ? "1 item couldn't be restored:" : `${skipped.length} items couldn't be restored:`,
+        );
+        for (const s of skipped) {
+          paragraph('text', s.path);
+          lines.push(
+            ...para('dim', s.reason, w - 2)
+              .split('\n')
+              .map(l => fill(2) + l),
+          );
+        }
+        lines.push(fill(w));
+        paragraph('dim', skippedHint);
+      }
     }
   }
 

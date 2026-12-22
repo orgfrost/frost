@@ -1,5 +1,5 @@
 // Defines how Frost names itself to other programs, including the script the scheduler and background processes run and
-// commands to paste into a shell.
+// commands to paste into a shell. It also builds the command line that starts an editor.
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,4 +24,16 @@ export function frostCommand(args: string[], platform: NodeJS.Platform = process
       ? (s: string) => (/^[\w.:\\/-]+$/.test(s) ? s : '"' + s + '"')
       : (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : "'" + s.replaceAll("'", "'\\''") + "'");
   return ['frost', ...args.map(quote)].join(' ');
+}
+
+// Returns the program, its arguments and whether they go to Windows as written. Editors like VS Code start from a batch
+// file on Windows, which only `cmd.exe` can run. It reads quoted arguments as they are, apart from quotes and percent
+// signs.
+export function editorProcess(editor: string[], file: string): [string, string[], boolean] {
+  const [program, ...args] = [...editor, file];
+  if (!/\.(?:cmd|bat)$/i.test(program)) return [program, args, false];
+  if ([program, ...args].some(s => /["%\r\n]/.test(s)))
+    throw new Error('its path or arguments contain quotes or percent signs, which batch files cannot take safely');
+  const line = [program, ...args].map(s => `"${s}"`).join(' ');
+  return [process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], true];
 }

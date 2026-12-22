@@ -115,8 +115,7 @@ export function sshProgram(): string {
 
 // Describes what went wrong with an SSH connection. Only `transport` problems, like a dropped connection, are worth
 // retrying; the others need a person to change something.
-export type SSHProblem =
-  'login' | 'hostkey' | 'unknownhost' | 'nosftp' | 'noclient' | 'nokey' | 'garbled' | 'transport';
+type SSHProblem = 'login' | 'hostkey' | 'unknownhost' | 'nosftp' | 'noclient' | 'nokey' | 'garbled' | 'transport';
 
 // `code` holds a network error code, like ECONNREFUSED, when `ssh` reported one, so scheduled backups know the server
 // was unreachable.
@@ -553,7 +552,7 @@ class Session {
 // Client
 
 // Holds options that come from outside `config.toml`: the key file and fakes for tests.
-export interface SFTPOptions {
+interface SFTPOptions {
   identity: string;
   spawn?: SSHSpawn;
   program?: string;

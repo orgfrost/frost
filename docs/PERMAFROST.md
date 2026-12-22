@@ -130,7 +130,7 @@ Error responses return JSON bodies:
 
 Clients retry `429`, transient `5xx` errors (excluding `507`) and network socket timeouts. Retries use exponential backoff starting at 500 ms up to four attempts, honoring `Retry-After` headers up to 60 seconds.
 
-If a conditional `PUT` fails due to connection loss and returns `412 already_exists` on retry, the client treats the write as failed to avoid silent race conditions. Clients do not follow HTTP redirects.
+If a conditional `PUT` loses its response and returns `412 already_exists` on retry, the client downloads the object. Every sealed object has a random nonce, so identical bytes mean the client's own write succeeded. Anything else counts as a failed write. Clients do not follow HTTP redirects.
 
 ## Server visibility
 

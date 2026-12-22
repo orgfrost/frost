@@ -3,18 +3,39 @@
 
 import { randomBytes } from 'node:crypto';
 import { maxSize, newTable, split } from './chunker.js';
-import { Key, maxPlaintextSize, parseID } from './crypto.js';
-import { errorMessage } from './errors.js';
+import { errDecrypt, Key, maxPlaintextSize, parseID } from './crypto.js';
+import { causes, errorMessage } from './errors.js';
 import type { Snapshot, Tree, FileEntry } from './snapshot.js';
 import { validID, emptyStats } from './snapshot.js';
-import { errNotFound, type Backend } from './storage.js';
+import { DamagedObjectError, errExists, errNotFound, type Backend } from './storage.js';
 
 // Tracks the repository layout version. A format change needs a bump here and a migration.
 const layoutVersion = 2;
 export const errNotInitialized = new Error('no Frost repository here yet');
 export const errWrongKey = new Error("this key doesn't match the repository");
+const errWrongHeader = new Error("snapshot header ID doesn't match its object name");
 // Uses the same text as the mismatch error from `Key`, which `putChunk` maps back to this object.
 const errCorrupt = new Error("chunk content doesn't match its ID");
+
+// Says which chunk couldn't be read, and why.
+export class ChunkError extends Error {
+  constructor(
+    readonly id: string,
+    cause: unknown,
+  ) {
+    super(`chunk ${id.slice(0, 12)}: ${errorMessage(cause)}`, { cause });
+  }
+}
+
+// Reports whether an error means storage has lost an object or holds a damaged copy, rather than failing to answer.
+// Errors from workers are new objects, so they're matched by message.
+export const isLost = (error: unknown): boolean =>
+  [...causes(error)].some(
+    reason =>
+      reason === errNotFound ||
+      reason instanceof DamagedObjectError ||
+      [errDecrypt.message, errCorrupt.message].includes(errorMessage(reason)),
+  );
 
 // Represents the contents of frost.repo.
 interface Info {
@@ -178,11 +199,17 @@ export class Repo {
   }
 
   // Seals metadata under its object key and creates it conditionally, so concurrent clients can't overwrite repository
-  // metadata.
+  // metadata. When a reply is lost, the client's retry finds the object it just created. The random nonce makes every
+  // sealed object unique, so identical bytes in storage mean this create worked.
   async putJSON(object: string, value: unknown, signal?: AbortSignal): Promise<void> {
     const data = marshal(value);
     if (data.length > maxPlaintextSize) throw new Error('snapshot metadata exceeds 256 MiB limit');
-    await this.backend.putNew(object, this.key.seal(data, object), signal);
+    const blob = this.key.seal(data, object);
+    try {
+      await this.backend.putNew(object, blob, signal);
+    } catch (error) {
+      if (error !== errExists || !(await this.backend.get(object, signal)).equals(blob)) throw error;
+    }
   }
 
   async getJSON<T>(object: string, signal?: AbortSignal): Promise<T> {
@@ -232,7 +259,7 @@ export class Repo {
       if (data.length > maxSize) throw errCorrupt;
       return data;
     } catch (cause) {
-      throw new Error(`chunk ${id.slice(0, 12)}: ${cause instanceof Error ? cause.message : cause}`, { cause });
+      throw new ChunkError(id, cause);
     }
   }
 
@@ -319,7 +346,7 @@ export class Repo {
   async loadSnapshot(id: string, signal?: AbortSignal): Promise<Snapshot> {
     if (!validID(id)) throw new Error(`invalid snapshot id ${JSON.stringify(id)}`);
     const snapshot = await this.getJSON<Snapshot>('snapshots/' + id, signal);
-    if (snapshot.id !== id) throw new Error("snapshot header ID doesn't match its object name");
+    if (snapshot?.id !== id) throw errWrongHeader;
     return snapshot;
   }
 
@@ -360,20 +387,33 @@ export class Repo {
       .filter(validID);
   }
 
-  // Loads every snapshot header in storage, reusing the ones in `known`.
+  // Loads every snapshot header in storage, reusing the ones in `known`. With `unreadable`, a header that's lost or
+  // damaged goes there instead of failing the rest. Storage that can't be reached always fails.
   async snapshots(
     known: Map<string, Snapshot> | Record<string, Snapshot> = new Map(),
     signal?: AbortSignal,
+    unreadable?: (id: string) => void,
   ): Promise<Snapshot[]> {
-    return parallel(
-      await this.snapshotIDs(signal),
+    const loaded = await parallel(
+      (await this.snapshotIDs(signal)).sort(),
       8,
-      id => {
+      async id => {
         const cached = known instanceof Map ? known.get(id) : known[id];
-        return cached ? Promise.resolve(cached) : this.loadSnapshot(id, signal);
+        if (cached) return cached;
+        try {
+          return await this.loadSnapshot(id, signal);
+        } catch (error) {
+          if (!unreadable || !(isLost(error) || error instanceof SyntaxError || error === errWrongHeader)) throw error;
+          return id;
+        }
       },
       signal,
     );
+    const snapshots: Snapshot[] = [];
+    for (const value of loaded)
+      if (typeof value === 'string') unreadable!(value);
+      else snapshots.push(value);
+    return snapshots;
   }
 
   // Downloads chunks with up to `workers` requests at once and calls `fn` for each ID in order. Downloads run up to

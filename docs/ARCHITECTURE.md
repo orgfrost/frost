@@ -38,14 +38,14 @@ The master key stays in the main process. Worker threads receive only the derive
 1. The engine scans configured paths, skipping excluded names and patterns. Missing directories are recorded in the snapshot header. Symlinks are recorded as links, while sockets, FIFOs, partial restore files and character or block devices are ignored.
 2. The manifest caches each file's size, nanosecond modification time and chunk list. If size and modification time match known records, the file's chunk list is reused without reading the file.
 3. Modified files pass through FastCDC chunking (256 KiB minimum, 1 MiB target, 8 MiB maximum). Cut points follow the content, so an edit only changes the chunks around it, and the chunker subkey seeds the gear table so cut points remain private. The gear scanner uses a WebAssembly routine assembled at startup, falling back to JavaScript if WebAssembly is unavailable.
-4. Each chunk receives an HMAC-SHA256 ID, and chunks already present in the manifest are skipped. New chunks are compressed with zstd when that makes them smaller, encrypted with XChaCha20-Poly1305 and uploaded four at a time. Chunks of 512 KiB or more are hashed on worker threads, so reading doesn't wait on crypto.
+4. Each chunk receives an HMAC-SHA256 ID, and chunks already present in the manifest are skipped. New chunks are compressed with zstd when that makes them smaller, encrypted with XChaCha20-Poly1305 and uploaded four at a time. Small chunks mostly wait for storage to answer, so up to eight upload together while they hold no more than 4 MiB between them. Chunks of 512 KiB or more are hashed on worker threads, so reading doesn't wait on crypto.
 5. Once every upload has finished, the file list is compared with the last recorded snapshot. If nothing changed, no snapshot is saved under the conditions described below.
 6. Otherwise the file list itself is chunked, encrypted and uploaded like file data. The engine then uploads `trees/<id>` followed by `snapshots/<id>`, so a snapshot only appears once its data is in storage.
 7. Verification downloads a random sample of chunks and checks the newest file list.
 
 Open handles and directory entries are checked again after reading. A file that changes while it's being read is retried after the main walk. If it keeps changing, the engine keeps the previous clean copy, or logs a warning when there isn't one.
 
-Compression uses zstd level 1 with up to 8 MiB of history, picking a match finder from the data's byte patterns. Anything that doesn't shrink is stored uncompressed.
+Compression uses zstd level 3 with up to 8 MiB of history. Anything that doesn't shrink is stored uncompressed.
 
 ### Unchanged backups
 
@@ -77,17 +77,17 @@ Decompressed objects are limited to 256 MiB, and downloaded chunks to 8 MiB plus
 
 ## Manifest
 
-`manifest-<repo>.jsonl` in the cache directory is a local journal of uploaded chunk IDs, file metadata, snapshot headers and verification records. Each transaction carries a sequence number and a SHA-256 checksum, and it's flushed to disk before it takes effect in memory. Corrupt entries fail closed and require a cache rebuild. Compaction writes a fresh journal and replaces the old one atomically through its directory handle.
+`manifest-<repo>.jsonl` in the cache directory is a local journal of uploaded chunk IDs, file metadata, snapshot headers and verification records. Each transaction carries a sequence number and a SHA-256 checksum, and it's flushed to disk before it takes effect in memory. Corrupt entries fail closed and require a cache rebuild. Compaction runs once the journal reaches 32 MiB and twice its last compacted size. It writes a fresh journal and replaces the old one atomically through its directory handle. A backup that saves a snapshot also forgets files that are gone from the folders it walked.
 
 An OS file lock on `.lock` lets only one Frost process use a manifest at a time. If the lock can't be taken, the command stops.
 
-The cached chunk list refreshes when it's empty, older than seven days or checked at a different storage location, and when a referenced chunk turns out to be missing. Drive targets also record the filesystem's device and inode, so another drive mounted at the same path counts as a different location. The manifest is only a cache. Losing it costs a full scan and a storage listing, but no backups.
+The cached chunk list refreshes when it's empty, older than seven days or checked at a different storage location, and when a referenced chunk turns out to be missing or damaged. Chunk IDs that failed verification stay on a list of bad chunks, and a refresh leaves them out even though storage still lists them. The next backup that has their contents uploads them again. Drive targets also record the filesystem's device and inode, so another drive mounted at the same path counts as a different location. The manifest is only a cache. Losing it costs a full scan and a storage listing, but no backups.
 
 ## Restore
 
 The target file tree, selected paths and destination paths are validated before writing. Chunks download with eight concurrent workers, and a chunk shared by several files downloads once. Every chunk is decrypted and validated against its HMAC ID.
 
-Files are written to partial files (`.frost-partial-<hash>`) beside their targets, checked against the tree's recorded lengths, flushed and renamed into place. Symlinks are restored after regular files, and directory permissions and modification times apply deepest first. Restores are atomic per file.
+Files are written to partial files (`.frost-partial-<hash>`) beside their targets, checked against the tree's recorded lengths, flushed and renamed into place. Symlinks are restored after regular files. On Windows, a link to a folder's full path on a drive becomes a junction, which needs no special privilege. Last, directory permissions and modification times apply deepest first. Restores are atomic per file. When a chunk is missing or damaged, its file is left out and the download starts again from the next one. Storage that can't be reached stops the restore, so it can resume later. A command-line restore reads cached snapshot headers when the manifest is free and never holds its lock, so a backup can run beside it.
 
 Active restore roots hold a `.frost-restore` lock marker until finished. A resumed restore checks the files already there, keeping the ones that are complete and the matching start of a partial file.
 
@@ -99,7 +99,9 @@ Overwrites inspect parent paths before acquiring root handles. POSIX systems per
 
 ## Verification
 
-Verification fetches snapshot headers, samples chunk IDs from the manifest, downloads them using eight concurrent workers and validates both ciphertext authentication tags and plaintext HMAC IDs. It also reads the newest tree object and confirms all referenced chunks exist in storage. A missing chunk invalidates the cached chunk list, so the next backup uploads it again from local files.
+Verification fetches snapshot headers, samples chunk IDs from the manifest, downloads them using eight concurrent workers and validates both ciphertext authentication tags and plaintext HMAC IDs. It also reads the newest tree object and confirms all referenced chunks exist in storage. If a snapshot from another computer references chunks this one doesn't know, the chunk list is refreshed before anything counts as missing.
+
+A missing or damaged chunk joins the manifest's list of bad chunks and invalidates the cached chunk list, so the next backup uploads it again from local files. Every later verification checks the bad chunks as well as its sample, until a good copy is back. A result where every failure was reported before is still recorded, but it doesn't fail the backup. If the newest file list itself can't be read, the next backup saves a new snapshot even when no files changed.
 
 ## Scheduling
 
@@ -107,7 +109,7 @@ Verification fetches snapshot headers, samples chunk IDs from the manifest, down
 
 ### Run records
 
-`src/cli/runs.ts` keeps one small JSON record per configuration folder, holding when the job was installed, the schedule it follows and how the last full backup went.
+`src/cli/runs.ts` keeps one small JSON record per configuration folder, holding when the job was installed, the schedule it follows and how the last full backup went. `frost status` uses it to report a scheduled run that failed before it reached the backups.
 
 - Scheduled runs read the record to check whether a backup is due.
 - Manual backups read it to warn when a scheduled run is about to start.
@@ -143,7 +145,7 @@ The bundled Node.js runtime stays at a fixed path, and `current.json` points to 
 
 `tools/runtime-lock.json` pins official Node.js binaries and SHA-256 hashes. Packaging rejects undeclared files, install hooks, native modules and unexpected executables.
 
-The update engine downloads the release archive, validates SSH signatures on `checksums.txt`, extracts it in memory within fixed size limits and runs the staged copy to confirm its version before pointing `current.json` at it. Staged files are flushed to disk before activation. Launchers and `launch.mjs` stay the same across updates, since runtime and code updates live inside versioned subdirectories.
+The update engine downloads the release archive, validates SSH signatures on `checksums.txt`, extracts it in memory within fixed size limits and runs the staged copy to confirm its version before pointing `current.json` at it. Staged files are flushed to disk before activation. Afterwards, versions older than the one that was just replaced are deleted, while the replaced version stays for any process still running it. Launchers and `launch.mjs` stay the same across updates, since runtime and code updates live inside versioned subdirectories.
 
 The `getfrost` npm package wraps `install.mjs` and delegates execution to the installed runtime and application directory.
 

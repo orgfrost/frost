@@ -24,8 +24,9 @@ import * as update from '../../src/platform/update.js';
 import { colorSequence, terminalProfile, convertProfile, type ColorProfile } from '../../src/ui/colors.js';
 import { humanBytes, width } from '../../src/ui/text.js';
 import { openScheduledLog, accessHint } from '../../src/cli/backup.js';
+import { editorProcess } from '../../src/cli/command.js';
 import { probe, explainConnect } from '../../src/cli/connect.js';
-import { type Hooks, syncLaterCommand } from '../../src/cli/context.js';
+import { Context, type Hooks, syncLaterCommand } from '../../src/cli/context.js';
 import { Format, statusLine, tildify } from '../../src/cli/format.js';
 import { execute } from '../../src/cli/index.js';
 import { phraseGrid } from '../../src/cli/key.js';
@@ -1171,10 +1172,7 @@ test('backups by hand and scheduled backups take turns with the backups', async 
 
   let held = await Manifest.open(file);
   try {
-    assert.match(
-      (await f.invoke(['backup'])).stderr,
-      /a backup or restore operation is already in progress; try again when it completes/,
-    );
+    assert.match((await f.invoke(['backup'])).stderr, /a backup is already in progress; try again when it completes/);
     await rememberStart(true, new Date(2026, 9, 17, 15, 0));
     const busy = await f.invoke(['backup']);
     assert.equal(busy.code, 1);
@@ -1549,7 +1547,7 @@ test('a scheduled backup that died is not named as running', async t => {
   const held = await Manifest.open(file);
   try {
     const busy = await f.invoke(['backup']);
-    assert.match(busy.stderr, /a backup or restore operation is already in progress; try again when it completes/);
+    assert.match(busy.stderr, /a backup is already in progress; try again when it completes/);
   } finally {
     await held.close();
   }
@@ -1616,4 +1614,92 @@ test('changes waiting on the same backup share one background process', async t 
   );
   await f.must(['config', 'set', 'schedule.time', '10:00']);
   assert.equal(f.later.count, 2);
+});
+
+// Editors like VS Code start from a batch file on Windows, which Node.js refuses to run by itself.
+test('batch file editors run through cmd.exe with their arguments intact', async t => {
+  assert.deepEqual(editorProcess(['nano', '-w'], '/a b'), ['nano', ['-w', '/a b'], false]);
+  assert.throws(() => editorProcess(['C:\\code.cmd'], 'C:\\100%\\config.toml'), /percent signs/);
+  if (process.platform !== 'win32') return;
+
+  const folder = await mkdtemp(path.join(os.tmpdir(), 'frost editor & more '));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const editor = path.join(folder, 'edit.cmd');
+  await writeFile(editor, '@echo off\r\n>"%~2" echo %1\r\n');
+  const file = path.join(folder, 'config file.toml');
+  await new Context({ write: () => {} }).hooks.openEditor([editor, '--wait'], file);
+  assert.equal((await readFile(file, 'utf8')).trim(), '"--wait"');
+});
+
+// `frost update --check` records when it looked, which used to hold the automatic update back for 20 hours.
+test('a release found by hand still installs after the next scheduled backup', async t => {
+  const f = await fixture(t);
+  await f.must(['init'], f.answers);
+  let installs = 0;
+  f.hooks.latestRelease = async () => ({ version: 'v2.0.0', archive: '', page: '', sum: Buffer.alloc(32) });
+  f.hooks.selfPath = () => f.root;
+  f.hooks.installRelease = async () => {
+    installs++;
+    throw new Error('disk full');
+  };
+  const run = (args: string[]) =>
+    execute(args, { write: () => {}, error: () => {}, hooks: f.hooks, version: 'v1.0.0' });
+  assert.equal(await run(['update', '--check']), 0);
+  assert.equal(await run(['backup', '--scheduled', '--log-file', path.join(f.root, 'frost.log')]), 0);
+  assert.equal(installs, 1);
+
+  // A release that failed to install waits for the next check.
+  assert.equal(await run(['backup', '--scheduled', '--log-file', path.join(f.root, 'frost.log')]), 0);
+  assert.equal(installs, 1);
+});
+
+// Damages the only copy of a file's contents that's no longer on the computer, plus one snapshot header.
+test('lasting damage warns without failing backups, status or restores of everything else', async t => {
+  const f = await fixture(t);
+  await f.must(['init'], f.answers);
+  await writeFile(path.join(f.src, 'old.txt'), 'only in the first snapshot');
+  await f.must(['backup']);
+  const repo = await Repo.open(f.mem, f.key);
+  const [first] = await repo.snapshots();
+  const chunk = (await repo.loadTree(first.id)).files.find(v => v.path.endsWith('/old.txt'))!.chunks![0];
+  await rm(path.join(f.src, 'old.txt'));
+  await f.must(['backup']);
+  f.mem.objects.get(chunkKey(chunk))![40] ^= 1;
+
+  assert.equal((await f.invoke(['status', '--verify'])).code, 1);
+  for (let i = 0; i < 2; i++) assert.match(await f.must(['backup']), /▲  verified     1 earlier problem remains:/);
+  assert.match(await f.must(['status']), /▲  health       1 earlier problem remains, checked/);
+
+  // The restore names what it left out, keeps the rest and fails for scripts. A backup holds the cache meanwhile.
+  const held = await Manifest.open(path.join(f.cache, 'manifest-' + repo.info.id + '.jsonl'));
+  const to = path.join(f.root, 'to');
+  await mkdir(to);
+  const partial = await f.invoke(['restore', first.id, '--to', to]);
+  await held.close();
+  assert.equal(partial.code, 1);
+  assert.match(partial.stdout, /▲  skipped      1 item couldn't be restored:\n│ +.*old\.txt/);
+  assert.match(partial.stderr, /restored 1 file \(8 B\), but left out 1 item/);
+
+  // Without the cache, the damaged header is met when snapshots load.
+  f.mem.objects.get('snapshots/' + first.id)![40] ^= 1;
+  await rm(f.cache, { recursive: true, force: true });
+  assert.match(await f.must(['status']), /▲  unreadable   1 snapshot can't be read/);
+  assert.match(await f.must(['restore', 'latest', '--to', to]), /▲  left out     1 snapshot can't be read/);
+  const chosen = await f.invoke(['restore', first.id, '--to', to]);
+  assert.match(chosen.stderr, /can't be read.*Choose another snapshot from `frost status --all`/);
+});
+
+test('status shows a scheduled run that failed before it reached the backups', async t => {
+  const f = await fixture(t);
+  await f.must(['init'], f.answers);
+  await f.must(['backup']);
+  assert.doesNotMatch(await f.must(['status']), /scheduled /);
+  const at = new Date(Date.now() + 1000);
+  const id = await rememberStart(true, at);
+  await rememberFinish(id, false, at, "can't reach the server");
+  assert.match(await f.must(['status']), /■  scheduled    last run failed .*: can't reach the server/);
+
+  // A backup that works afterwards settles it.
+  await rememberStart(false, new Date());
+  assert.doesNotMatch(await f.must(['status']), /last run failed/);
 });

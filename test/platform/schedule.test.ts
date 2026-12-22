@@ -97,6 +97,9 @@ test('catch-up adds each scheduler its way of running a missed backup', () => {
   assert.match(systemdUnits(job).timer, /Persistent=false/);
   assert.match(taskXML(on), /<StartWhenAvailable>true<\/StartWhenAvailable>/);
   assert.match(taskXML(job), /<StartWhenAvailable>false<\/StartWhenAvailable>/);
+
+  // Without this, Task Scheduler stops a long first backup after three days.
+  assert.match(taskXML(job), /<ExecutionTimeLimit>PT0S<\/ExecutionTimeLimit>/);
   assert.match(cronLine(on), /^5,20,35,50 \* \* \* \* /);
   assert.equal(cronSpec(job, true), '0,15,30,45 * * * *');
 });

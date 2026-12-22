@@ -440,8 +440,8 @@
       "backup"
     ],
     "input": "",
-    "output": "\n┌  backup  s3://backups/frost/\n│\n│  files        1 (12 B)\n■  verified     failed, 1 of 7 checks didn't pass:\n│                 chunk 08265e39e0b2: decryption failed: wrong key or corrupted data\n",
-    "error": "verification failed, see `frost status`",
+    "output": "\n┌  backup  s3://backups/frost/\n│\n│  files        1 (12 B)\n│  new data     12 B in 1 chunks (54 B uploaded after compression)\n│               Uploaded again because storage had lost or damaged them.\n│  verified     ok, 7 random objects re-downloaded and checked\n│\n└  Already backed up. No changes detected since snapshot <snapshot3>, saved <age> ago.\n\n",
+    "error": "",
     "version": "dev"
   },
   {
@@ -471,7 +471,7 @@
       "status"
     ],
     "input": "",
-    "output": "\n┌  Frost  v0.1.0  s3://backups/frost/  key 6f154dc10058\n│\n│  last backup  ok \u003cage\u003e ago, nothing new since \u003csnapshot3\u003e\n│  next backup  ~in \u003cduration\u003e  6h via test scheduler\n■  health       1 of 7 checks failed \u003cage\u003e ago\n│               chunk 08265e39e0b2: decryption failed: wrong key or corrupted data\n│               Run a new backup to upload missing data, followed by `frost status --verify`.\n│  updates      automatic, v0.2.0 installs after the next backup\n│  protected    1 files, 12 B, in 3 snapshots\n│\n├  snapshots\n│\n│  snapshot                 taken                  files         size          new\n│  \u003csnapshot3\u003e    \u003cdate\u003e           1         12 B          0 B\n│  \u003csnapshot2\u003e      \u003cdate\u003e           2         17 B         17 B\n│  \u003csnapshot1\u003e        \u003cdate\u003e           1          8 B          8 B\n└\n\n",
+    "output": "\n┌  Frost  v0.1.0  s3://backups/frost/  key 6f154dc10058\n│\n│  last backup  ok \u003cage\u003e ago, nothing new since \u003csnapshot3\u003e\n│  next backup  ~in \u003cduration\u003e  6h via test scheduler\n│  health       ok 7 objects checked \u003cage\u003e ago\n│  updates      automatic, v0.2.0 installs after the next backup\n│  protected    1 files, 12 B, in 3 snapshots\n│\n├  snapshots\n│\n│  snapshot                 taken                  files         size          new\n│  \u003csnapshot3\u003e    \u003cdate\u003e           1         12 B          0 B\n│  \u003csnapshot2\u003e      \u003cdate\u003e           2         17 B         17 B\n│  \u003csnapshot1\u003e        \u003cdate\u003e           1          8 B          8 B\n└\n\n",
     "error": "",
     "version": "v0.1.0"
   },

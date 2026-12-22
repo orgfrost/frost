@@ -96,7 +96,8 @@ export async function runUpdate(ctx: Context, check: boolean): Promise<void> {
 }
 
 // Runs after a scheduled backup. It checks for a release at most every 20 hours and installs it if automatic updates
-// are on. Failures are logged and saved in update.json instead of thrown.
+// are on. A release that's already known and hasn't failed to install doesn't wait, so checking by hand never puts off
+// an update. Failures are logged and saved in update.json instead of thrown.
 export async function autoUpdate(ctx: Context): Promise<void> {
   if (!update.valid(ctx.version)) return;
   const file = updateStatePath();
@@ -104,10 +105,12 @@ export async function autoUpdate(ctx: Context): Promise<void> {
   const now = Date.now();
   const checked = Date.parse(state.checked ?? '');
 
-  // A check time in the future, after a clock change, doesn't count.
-  if (Number.isFinite(checked) && now - checked < 20 * 3600_000 && checked <= now) return;
-
   const cfg = await config.loadFile().catch(() => config.defaultConfig());
+  const waiting = cfg.update.auto && !state.error && update.newer(state.latest ?? '', ctx.version);
+
+  // A check time in the future, after a clock change, doesn't count.
+  if (!waiting && Number.isFinite(checked) && now - checked < 20 * 3600_000 && checked <= now) return;
+
   const log = (s: string) => ctx.fmt.write(logStamp() + s + '\n');
   const signal = withTimeout(ctx.signal, 10 * 60_000);
   state.checked = new Date(now).toISOString();

@@ -570,10 +570,23 @@ class WindowsDirectory extends WindowsFile implements RootDirectory {
     }
   }
 
-  // Windows links are created as either file or folder links. This function resolves a relative target from this
-  // folder, following relative links, and reports whether it names a folder. Absolute links, escaping above this
-  // folder, too many links and any error all count as no.
+  // Windows links are created as either file or folder links. This function resolves a target from this folder, or from
+  // the top of its drive when it's absolute, following relative links, and reports whether it names a folder. Absolute
+  // links on the way, network paths, escaping above the start, too many links and any error all count as no.
   private directoryLinkTarget(target: string): boolean {
+    if (/^[\\/]/u.test(target)) return false;
+    const drive = /^[a-z]:\\/iu.exec(target)?.[0];
+    if (drive) {
+      let root: WindowsDirectory | undefined;
+      try {
+        root = windowsBackend.openRoot(drive) as WindowsDirectory;
+        return root.directoryLinkTarget(target.slice(drive.length));
+      } catch {
+        return false;
+      } finally {
+        root?.close();
+      }
+    }
     const parents: WindowsDirectory[] = [this];
     const parts = target.split(/[\\/]/u);
     let links = 0;
@@ -606,10 +619,12 @@ class WindowsDirectory extends WindowsFile implements RootDirectory {
     }
   }
 
-  // Creates a symlink by writing the reparse data directly. Without an explicit `directory` flag, a relative target
-  // that resolves to a folder makes a folder link.
+  // Creates a symlink by writing the reparse data directly. Without an explicit `directory` flag, a target that resolves
+  // to a folder makes a folder link. A folder on a drive gets a junction, which works the same and needs no privilege.
+  // Snapshots store targets with forward slashes, which Windows doesn't follow in reparse data.
   symlink(target: string, name: string, directory?: boolean): void {
     leaf(name);
+    target = target.replaceAll('/', '\\');
     wide(target);
     if (!target) throw error(87);
 
@@ -617,7 +632,8 @@ class WindowsDirectory extends WindowsFile implements RootDirectory {
     // prefix, with \\server\share stored as \??\UNC\server\share.
     if (path.win32.parse(target).root && !path.win32.isAbsolute(target)) target = path.win32.resolve(target);
     const relative = !/^(?:[a-z]:|\\\\)/iu.test(target);
-    directory ??= !path.win32.parse(target).root && this.directoryLinkTarget(target);
+    directory ??= this.directoryLinkTarget(target);
+    const junction = directory && /^[a-z]:\\/iu.test(target);
     const nativeTarget = relative
       ? target
       : '\\??\\' +
@@ -627,18 +643,27 @@ class WindowsDirectory extends WindowsFile implements RootDirectory {
             ? 'UNC\\' + target.slice(2)
             : target);
 
-    // Builds a `REPARSE_DATA_BUFFER` for `IO_REPARSE_TAG_SYMLINK`. `ReparseDataLength` excludes the 8-byte header. The
+    // Builds a `REPARSE_DATA_BUFFER`. `ReparseDataLength` excludes the 8-byte header. For `IO_REPARSE_TAG_SYMLINK`, the
     // substitute and print names share one string at offset 0 of the path buffer (lengths at 10 and 14), and `Flags` at
-    // 16 is `SYMLINK_FLAG_RELATIVE` (1) for relative targets.
+    // 16 is `SYMLINK_FLAG_RELATIVE` (1) for relative targets. `IO_REPARSE_TAG_MOUNT_POINT` has no flags and wants two
+    // NUL-terminated names, so the print name follows at the offset stored at 12.
     const encoded = Buffer.from(nativeTarget, 'utf16le');
-    if (encoded.length > 16 * 1024 - 20) throw error(206);
-    const data = Buffer.alloc(20 + encoded.length);
-    data.writeUInt32LE(0xa000000c);
+    const shown = junction ? Buffer.from(target, 'utf16le') : Buffer.alloc(0);
+    if (encoded.length + shown.length > 16 * 1024 - 20) throw error(206);
+    const names = junction ? 16 : 20;
+    const data = Buffer.alloc(names + encoded.length + (junction ? shown.length + 4 : 0));
+    data.writeUInt32LE(junction ? 0xa0000003 : 0xa000000c);
     data.writeUInt16LE(data.length - 8, 4);
     data.writeUInt16LE(encoded.length, 10);
-    data.writeUInt16LE(encoded.length, 14);
-    data.writeUInt32LE(relative ? 1 : 0, 16);
-    encoded.copy(data, 20);
+    if (junction) {
+      data.writeUInt16LE(encoded.length + 2, 12);
+      data.writeUInt16LE(shown.length, 14);
+      shown.copy(data, names + encoded.length + 2);
+    } else {
+      data.writeUInt16LE(encoded.length, 14);
+      data.writeUInt32LE(relative ? 1 : 0, 16);
+    }
+    encoded.copy(data, names);
 
     // Creates the entry with `FILE_CREATE` and no sharing, then sets `FSCTL_SET_REPARSE_POINT` (0x900a4). If that
     // fails, `FileDispositionInformation` (13) deletes the empty entry on close.
@@ -667,7 +692,7 @@ class WindowsDirectory extends WindowsFile implements RootDirectory {
 
     // Enables `SeCreateSymbolicLinkPrivilege` on a thread impersonation token (`SecurityImpersonation`, 2), so the
     // process token never changes. If impersonation fails, it tries with the token as is.
-    if (!security.ImpersonateSelf(2)) {
+    if (junction || !security.ImpersonateSelf(2)) {
       run();
       return;
     }
@@ -709,13 +734,14 @@ class WindowsDirectory extends WindowsFile implements RootDirectory {
     return info;
   }
 
-  // Uses `FileRenameInformationEx` (65) with `POSIX_SEMANTICS` (2), plus `REPLACE_IF_EXISTS` (1) when replacing. A
-  // system without that class retries as `FileRenameInformation` (10). When replacing, any failure retries. Without
+  // Uses `FileRenameInformationEx` (65) with `POSIX_SEMANTICS` (2). Replacing adds `REPLACE_IF_EXISTS` (1) and
+  // `IGNORE_READONLY_ATTRIBUTE` (0x40), so a read-only file is replaced like on other systems. A system without that
+  // class or flag retries as `FileRenameInformation` (10). When replacing, any failure retries. Without
   // replace, an existing name fails with `STATUS_OBJECT_NAME_COLLISION`, mapped to `EEXIST`, and only an unknown class
   // or flag (invalid class, invalid parameter or not supported) retries.
   rename(name: string, destination: RootDirectory, destinationName: string, replace = true): void {
     leaf(name);
-    const info = this.nameInfo(destination, destinationName, replace ? 3 : 2);
+    const info = this.nameInfo(destination, destinationName, replace ? 0x43 : 2);
     const file = this.raw(name, deleteAccess);
     try {
       let status = asNumber(nt.NtSetInformationFile(file['handle'], Buffer.alloc(16), info, info.length, 65));

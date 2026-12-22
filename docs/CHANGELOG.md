@@ -50,6 +50,8 @@ Meaningful features, fixes and changes to Frost are listed in reverse chronologi
 
 - **Interrupted restores carry on.** If a restore stops, Frost prints the command that continues it in the same folder. Files already there are checked and skipped, and the file it was writing picks up from its last good chunk.
 
+- **A restore gets back everything it can.** A file whose data storage has lost, or a link the system refuses, is left out and listed with the reason instead of stopping the restore. One damaged snapshot doesn't hide the others.
+
 - **Restoring over the originals skips what's already right.** `frost restore --overwrite` checks each original against the snapshot first, and files that already match aren't downloaded.
 
 - **`frost browse` opens a snapshot browser.** You can browse snapshots by date, walk the files as they were, compare two snapshots and pick files to restore. It fits small terminals, and a scheduled backup can run while it's open.
@@ -58,7 +60,7 @@ Meaningful features, fixes and changes to Frost are listed in reverse chronologi
 
 - **Restores from the browser open in your file manager.** When a restore finishes, Frost shows what it restored in Finder, Explorer or your Linux file manager. Nothing opens over SSH or when the restore fails.
 
-- **Backups check themselves.** After a backup that saves a snapshot, and at least once a day otherwise, Frost downloads a random sample of chunks and checks them against their IDs. `frost status` shows the result, and `frost status --verify` runs a check on demand.
+- **Backups check themselves.** After a backup that saves a snapshot, and at least once a day otherwise, Frost downloads a random sample of chunks and checks them against their IDs. `frost status` shows the result, and `frost status --verify` runs a check on demand. The next backup replaces any missing or damaged chunk whose data is still on your computer.
 
 - **Storage changes are checked.** `frost config set` checks a new storage location before saving it, and refuses one with no backups, backups made with another key or a `frost.repo` without its snapshots. `frost init` asks before starting a separate set of backups when this machine's are somewhere else.
 

@@ -38,7 +38,8 @@ export async function runBrowser(ctx: Context): Promise<void> {
       {
         label: String(repo.backend),
         fingerprint: repo.key.fingerprint(),
-        snapshots: (known, signal) => repo.snapshots(known as Parameters<typeof repo.snapshots>[0], signal),
+        snapshots: (known, signal, unreadable) =>
+          repo.snapshots(known as Parameters<typeof repo.snapshots>[0], signal, unreadable),
         loadTree: (id, signal) => repo.loadTree(id, signal),
         restore: (id, opts, signal) => engine.restore(id, opts, signal),
       },

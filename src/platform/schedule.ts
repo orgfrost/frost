@@ -82,7 +82,7 @@ const hoursOf = (t: Times) => Math.trunc(t.every / hour);
 
 // The hours of the day when runs under a day apart start include the configured hour and every interval before and
 // after it. Frost's intervals all divide a day evenly.
-export function runHours(t: Times): number[] {
+function runHours(t: Times): number[] {
   const h = Math.max(1, hoursOf(t));
   const hours: number[] = [];
   for (let at = t.hour % h; at < 24; at += h) hours.push(at);
@@ -315,7 +315,8 @@ export function taskXML(j: Job, now = new Date()): string {
   const daily = ['      <ScheduleByDay>', '        <DaysInterval>1</DaysInterval>', '      </ScheduleByDay>'];
 
   // The task runs as the logged-in user with least privilege. It skips a run while one is running and doesn't run on
-  // battery. With catch-up on, it starts a run it missed as soon as it can.
+  // battery. With catch-up on, it starts a run it missed as soon as it can. Task Scheduler stops a task after three days
+  // unless told otherwise, and a big first backup can take longer, so PT0S lifts the limit.
   return [
     '<?xml version="1.0" encoding="UTF-16"?>',
     '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
@@ -342,6 +343,7 @@ export function taskXML(j: Job, now = new Date()): string {
     '    <DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>',
     '    <StopIfGoingOnBatteries>true</StopIfGoingOnBatteries>',
     `    <StartWhenAvailable>${j.catchUp}</StartWhenAvailable>`,
+    '    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>',
     '  </Settings>',
     '  <Actions Context="Author">',
     '    <Exec>',

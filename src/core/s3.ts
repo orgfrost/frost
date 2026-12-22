@@ -101,6 +101,10 @@ class S3Error extends Error {
   }
 }
 
+// Lists the 4xx codes S3 answers with when the same request may work on another try. An upload stalled, or another write
+// to the same key was still in progress.
+const transient = new Set(['RequestTimeout', 'ConditionalRequestConflict', 'OperationAborted']);
+
 // Returns the text of every `<tag>` element in an S3 response, with any namespace prefix. It's a small regex reader, so
 // DOCTYPE and ENTITY declarations are refused instead of expanded. CDATA is unwrapped, and predefined and numeric
 // character references are decoded.
@@ -202,7 +206,8 @@ export class S3Backend implements Backend {
   }
 
   // Signs and sends a request with up to four attempts. A redirect to another region switches regions and retries at
-  // once. 429, 5xx and network errors retry after 0.5, 1 and 2 seconds; definite answers and oversized responses don't.
+  // once. 429, 5xx, network errors and the few 4xx codes that ask for another try retry after 0.5, 1 and 2 seconds.
+  // Definite answers and oversized responses don't.
   async #request(
     method: string,
     url: URL,
@@ -257,7 +262,7 @@ export class S3Backend implements Backend {
         if (response.status === 412) throw errExists;
         // A 501 status on a conditional create means the provider doesn't support `If-None-Match`.
         if (response.status === 501 && extra['if-none-match'] === '*') throw errConditionalUnsupported;
-        if (!(response.status === 429 || response.status >= 500)) throw error;
+        if (!(response.status === 429 || response.status >= 500 || transient.has(code))) throw error;
         last = error;
       } catch (error) {
         signal?.throwIfAborted();

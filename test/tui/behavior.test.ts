@@ -314,7 +314,7 @@ test('diff overlaps tree reads and puts the older snapshot first', async () => {
 test('restore requires y for overwrite and preserves partial results on failure', async () => {
   let restores = 0;
   let opened = 0;
-  const partial = { files: 1, dirs: 1, bytes: 3, unfinished: true };
+  const partial = { files: 1, dirs: 1, bytes: 3, unfinished: true, skipped: [] };
   const m = browser(
     {
       restore: async () => {
@@ -1366,4 +1366,38 @@ test('terminal uses the selected console color profile without changing model fr
     await done;
     assert.equal(input.isRaw, false);
   }
+});
+
+// Every message keeps its words at narrow widths, so nothing depends on colour or a cut-off row.
+test('the browser says what was left out, at every width', async () => {
+  const skipped = Array.from({ length: 12 }, (_, i) => ({ path: `/home/me/file-${i}`, reason: 'chunk abc: damaged' }));
+  const m = browser({
+    snapshots: async (_known, _signal, unreadable) => {
+      unreadable!('birch-cable-0123');
+      return [snapshot()];
+    },
+  });
+  await m.init();
+  m.st.verify = { time: new Date().toISOString(), checked: 3, failures: ['x'], known: true };
+  m.st.hasVerify = true;
+  for (const w of [60, 80, 120]) {
+    m.resize(w, 24);
+    const home = strip(m.view());
+    assert.match(home, /unreadable +1 left out, see `frost status`/);
+    assert.match(home, /health +1 earlier problem/);
+  }
+  m.screen = 'snapshots';
+  assert.match(strip(m.view()), /snapshots {2}1 of 1, 1 unreadable/);
+
+  m.screen = 'restore';
+  m.rs.phase = 'done';
+  m.rs.res = { files: 3, bytes: 12, skipped };
+  let seen = '';
+  for (let i = 0; i < 10; i++) {
+    seen += strip(m.view());
+    await m.onKey('pgdown');
+  }
+  assert.match(seen, /Restored 3 files/);
+  for (const s of skipped) assert.ok(seen.includes(s.path), s.path);
+  assert.match(seen, /Another snapshot may still have a good copy/);
 });

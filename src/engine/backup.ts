@@ -49,11 +49,12 @@ import {
 // Records in the manifest
 
 // Records when and where the manifest's chunk list was last checked against storage. Verification sets `needed` when it
-// finds a chunk missing.
+// finds a chunk missing or damaged, and keeps those IDs in `bad` until a good copy is stored again.
 export interface ChunkSync {
   time: string;
   where: string;
   needed?: boolean;
+  bad?: string[];
 }
 
 // Records what the manifest remembers about the last saved snapshot, so the next backup can tell whether anything
@@ -84,14 +85,17 @@ export async function syncDue(e: EngineLike, signal?: AbortSignal): Promise<bool
   return !Number.isFinite(age) || age < 0 || age > 7 * 24 * 3600_000;
 }
 
-// Replaces the manifest's chunk list with a listing of storage.
+// Replaces the manifest's chunk list with a listing of storage. Chunks known to be bad there are left out, so a backup
+// that still has their contents uploads them again.
 export async function syncChunks(e: EngineLike, signal?: AbortSignal): Promise<void> {
   const where = await syncWhere(e, signal);
-  const ids = await e.repo.chunkIDs(signal);
+  const last = e.manifest!.getMeta<ChunkSync>('chunk_sync');
+  const bad = new Set(last?.where === where ? last.bad : []);
+  const ids = (await e.repo.chunkIDs(signal)).filter(id => !bad.has(id));
   signal?.throwIfAborted();
   await e.manifest!.batch(tx => {
     tx.replaceChunks(ids);
-    tx.putMeta('chunk_sync', { time: new Date().toISOString(), where });
+    tx.putMeta('chunk_sync', { time: new Date().toISOString(), where, ...(bad.size ? { bad: [...bad] } : {}) });
   });
 }
 
@@ -101,14 +105,21 @@ export async function syncChunks(e: EngineLike, signal?: AbortSignal): Promise<v
 let lastSecond: bigint | undefined;
 let lastDate = '';
 
+// The furthest time from 1970 that a date can hold, in seconds. Some filesystems store times beyond it.
+const furthest = 8_640_000_000_000n;
+
 // Formats a nanosecond modification time in UTC, with trailing zeros trimmed from the fraction. Times before 1970 round
-// the seconds down so the fraction stays positive.
+// the seconds down so the fraction stays positive. A time no date can hold becomes the furthest one that can.
 export function mtime(s: BigIntStats): string {
   let seconds = s.mtimeNs / 1_000_000_000n;
   let nanos = s.mtimeNs % 1_000_000_000n;
   if (nanos < 0) {
     seconds--;
     nanos += 1_000_000_000n;
+  }
+  if (seconds >= furthest || seconds < -furthest) {
+    seconds = seconds < 0 ? -furthest : furthest;
+    nanos = 0n;
   }
 
   if (seconds !== lastSecond) {
@@ -192,11 +203,14 @@ class BackupRun {
 
   // Uploads run in the background. The first failure is kept and thrown at the next point that checks it.
   readonly active = new Set<Promise<void>>();
+  activeBytes = 0;
   uploadFailure: unknown;
 
   // `visited` stops overlapping backup paths from being walked twice, and `walked` paces the walk's breaks for other
-  // work. `retry` holds files that changed while they were read.
+  // work. `unseen` holds excluded items and folders that couldn't be read, whose files may still exist. `retry` holds
+  // files that changed while they were read.
   readonly visited = new Set<string>();
+  readonly unseen = new Set<string>();
   walked = 0;
   readonly retry: { p: string; f: File }[] = [];
 
@@ -247,7 +261,12 @@ class BackupRun {
       failure = err;
       throw err;
     } finally {
-      await this.record(failure, saved, rememberFiles);
+      // The error that stopped the run says more than one from recording it.
+      try {
+        await this.record(failure, saved, rememberFiles);
+      } catch (err) {
+        if (!failure) throw err;
+      }
     }
   }
 
@@ -291,12 +310,16 @@ class BackupRun {
       st = found?.stat ?? lstatSync(p, { bigint: true });
     } catch (err) {
       if (p === root) throw new Error(`can't read ${root}: ${errorMessage(err)}`, { cause: err });
+      this.unseen.add(slash(p));
       this.warn(errorMessage(err));
       return;
     }
 
     // Excludes and restore partial files are skipped below a root, never the root itself.
-    if (p !== root && ((st.isFile() && isPartial(path.basename(p))) || this.excluder.match(p))) return;
+    if (p !== root && ((st.isFile() && isPartial(path.basename(p))) || this.excluder.match(p))) {
+      this.unseen.add(slash(p));
+      return;
+    }
     this.visited.add(p);
     const f: File = {
       path: slash(p),
@@ -336,6 +359,7 @@ class BackupRun {
       entries = readdirSync(p);
     } catch (err) {
       if (p === root) throw new Error(`can't read ${root}: ${unreadable(p, err, false)}`, { cause: err });
+      this.unseen.add(f.path);
       this.warn(unreadable(p, err));
       return;
     }
@@ -487,15 +511,41 @@ class BackupRun {
       missing: snap.missing?.length ? snap.missing : undefined,
       error: failure ? errorMessage(failure) : undefined,
     };
+    // A bad chunk is good again once this run has stored a new copy. After a sync, only an upload puts it back on the
+    // manifest's list.
+    const sync = this.manifest.getMeta<ChunkSync>('chunk_sync');
+    const bad = sync?.bad?.filter(id => !this.manifest.hasChunk(id) && !this.done.has(id));
+    const repaired = !sync?.needed && bad?.length !== sync?.bad?.length;
+
     await this.manifest.batch(tx => {
       tx.addChunks(this.done);
-      if (rememberFiles) tx.putFiles(this.fileEntries);
+      if (repaired) tx.putMeta('chunk_sync', { ...sync, bad });
+      if (rememberFiles) {
+        tx.putFiles(this.fileEntries);
+        if (!this.res.unchanged) tx.removeFiles(this.deletedFiles());
+      }
       if (saved) {
         tx.putSnapshot(snap);
         tx.putMeta('last_saved', saved);
       }
       tx.putMeta('last_backup', run);
     });
+  }
+
+  // Lists files the manifest remembers that this run would have found if they still existed. Without this, the manifest
+  // would grow with every file that ever was.
+  deletedFiles(): string[] {
+    const roots = this.snap.paths.map(p => p.replace(/\/$/, '') + '/');
+    const native = process.platform === 'win32' ? (p: string) => p.replaceAll('/', '\\') : (p: string) => p;
+    const hidden = (p: string) => {
+      for (let q = p; ; q = path.posix.dirname(q)) {
+        if (this.unseen.has(q)) return true;
+        if (path.posix.dirname(q) === q) return false;
+      }
+    };
+    return [...this.manifest.sources()].filter(
+      p => !this.visited.has(native(p)) && roots.some(root => p.startsWith(root)) && !hidden(p),
+    );
   }
 
   // Reading files
@@ -639,16 +689,22 @@ class BackupRun {
 
   // Uploading
 
-  // Starts an upload once fewer than the configured number are running. Uploaded IDs are recorded in the manifest in
-  // batches of 64. An owned chunk may move to a crypto worker and be detached, so its size is taken first.
+  // Decides whether an upload can start now. The configured number always can. Small chunks spend their time waiting for
+  // storage to answer, so up to twice as many run while they hold no more than 4 MiB between them.
+  hasRoom(size: number): boolean {
+    const most = this.e.uploaders > 0 ? this.e.uploaders : 4;
+    return this.active.size < most || (this.active.size < most * 2 && this.activeBytes + size <= 4 << 20);
+  }
+
+  // Starts an upload once there's room for it. Uploaded IDs are recorded in the manifest in batches of 64. An owned
+  // chunk may move to a crypto worker and be detached, so its size is taken first.
   async queue(id: string, data: Buffer, owned: boolean): Promise<void> {
     this.throwIfStopped();
-    while (this.active.size >= (this.e.uploaders > 0 ? this.e.uploaders : 4)) {
-      await Promise.race(this.active);
-      if (this.uploadFailure) throw this.uploadFailure;
-      this.signal?.throwIfAborted();
-    }
     const size = data.length;
+    while (!this.hasRoom(size)) {
+      await Promise.race(this.active);
+      this.throwIfStopped();
+    }
     const repo = this.e.repo;
     const task: Promise<void> = (
       owned ? repo.putOwnedChunk(id, data, this.signal) : repo.putChunk(id, data, this.signal)
@@ -661,8 +717,12 @@ class BackupRun {
       .catch(err => {
         this.uploadFailure ??= new Error('upload failed: ' + errorMessage(err), { cause: err });
       })
-      .finally(() => this.active.delete(task));
+      .finally(() => {
+        this.active.delete(task);
+        this.activeBytes -= size;
+      });
     this.active.add(task);
+    this.activeBytes += size;
   }
 
   // Records the uploaded chunks so far in the manifest.

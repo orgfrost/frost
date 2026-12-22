@@ -6,6 +6,7 @@ import { mkdir, open, readFile, rename, unlink, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import TOML from '@iarna/toml';
+import { ownerOnlyFile } from '../platform/acl.js';
 import { errorCode, errorMessage } from './errors.js';
 import type { LocalConfig } from './local.js';
 import type { S3Config } from './s3.js';
@@ -262,12 +263,17 @@ export async function load(): Promise<Config> {
   return applyEnv(await loadFile());
 }
 
+// Reports whether secrets in the config folder need permissions of their own. Windows keeps other accounts out of the
+// default folder, but a folder the user chose may let them in, and modes do nothing there.
+export const sharedFolder = (): boolean => process.platform === 'win32' && !!process.env.FROST_CONFIG_DIR;
+
 // Writes a mode 0600 file through a new temporary file that's flushed and renamed into place, so readers never see a
-// partial file.
-export async function writePrivate(destination: string, data: Buffer | string): Promise<void> {
+// partial file. With `secret`, a file in a folder other accounts may open is closed to them before anything is written.
+export async function writePrivate(destination: string, data: Buffer | string, secret = false): Promise<void> {
   const temporary = path.join(path.dirname(destination), '.frost-' + randomUUID());
   const handle = await open(temporary, 'wx', 0o600);
   try {
+    if (secret && sharedFolder()) await ownerOnlyFile(temporary);
     await handle.writeFile(data);
     await handle.sync();
     await handle.close();
@@ -291,7 +297,7 @@ export async function writePrivate(destination: string, data: Buffer | string): 
 
 export async function save(c: Config): Promise<void> {
   await mkdir(dir(), { recursive: true, mode: 0o700 });
-  await writePrivate(configPath(), render(c));
+  await writePrivate(configPath(), render(c), true);
 }
 
 // Defines the config template. Its comments are user-facing text.

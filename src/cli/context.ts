@@ -10,9 +10,10 @@ import { newBackend } from '../core/backends.js';
 import * as config from '../core/config.js';
 import { Key } from '../core/crypto.js';
 import { errorCode, errorMessage } from '../core/errors.js';
-import { Manifest } from '../core/manifest.js';
+import { errLocked, Manifest } from '../core/manifest.js';
 import { Repo, errNotInitialized, errWrongKey } from '../core/repo.js';
 import { sshProgram } from '../core/sftp.js';
+import type { Snapshot } from '../core/snapshot.js';
 import { ensureKey, installArgs } from '../core/sshkey.js';
 import { MissingRootError, type Backend } from '../core/storage.js';
 import { Engine } from '../engine/index.js';
@@ -21,7 +22,7 @@ import * as desktop from '../platform/desktop.js';
 import * as schedule from '../platform/schedule.js';
 import * as update from '../platform/update.js';
 import { terminalProfile, type ColorProfile } from '../ui/colors.js';
-import { frostScript } from './command.js';
+import { editorProcess, frostScript } from './command.js';
 import { Format, type Writer } from './format.js';
 import { rememberStorage, cantOpen } from './known.js';
 import { Prompter } from './prompt.js';
@@ -29,7 +30,7 @@ import { bootTime, rememberInstall, scheduledDue } from './runs.js';
 import { version } from './version.js';
 
 export const errNoKey = new Error('no key on this machine, run `frost init` or `frost key import`');
-export const errBusy = new Error('a backup or restore operation is already in progress; try again when it completes');
+export const errBusy = new Error('a backup is already in progress; try again when it completes');
 
 // Provides what a command gets from `openApp`. `close` releases the manifest and its lock.
 export interface App {
@@ -136,10 +137,12 @@ function defaultHooks(): Hooks {
 
     // Runs the editor without a shell, so nothing in the command or file name gets interpreted.
     openEditor: async (editor, file) => {
+      const [program, args, verbatim] = editorProcess(editor, file);
       await new Promise<void>((resolve, reject) => {
-        const child = spawn(editor[0], [...editor.slice(1), file], {
+        const child = spawn(program, args, {
           stdio: 'inherit',
           windowsHide: true,
+          windowsVerbatimArguments: verbatim,
           shell: false,
         });
         child.once('error', reject);
@@ -277,13 +280,55 @@ export class Context {
 
   async saveKey(key: Key): Promise<void> {
     await mkdir(config.dir(), { recursive: true, mode: 0o700 });
-    await config.writePrivate(config.keyPath(), key.phrase() + '\n');
+    await config.writePrivate(config.keyPath(), key.phrase() + '\n', true);
   }
 
   // Opens the repository and its manifest. If the storage has no repository or a different key, the error says where
   // this machine's backups were last seen. `lockWait` is how long to wait for another Frost process to finish with the
   // manifest.
   async openApp(lockWait = 1000): Promise<App> {
+    const { cfg, repo } = await this.openRepo();
+
+    // The manifest's lock keeps a second Frost process out of this repository's cache.
+    let manifest: Manifest;
+    try {
+      manifest = await this.openManifest(repo, lockWait);
+    } catch (e) {
+      if (e === errLocked) throw errBusy;
+      throw e;
+    }
+
+    return {
+      cfg,
+      engine: new Engine(repo, manifest),
+      close: async () => {
+        await manifest.close();
+      },
+    };
+  }
+
+  private openManifest(repo: Repo, wait: number): Promise<Manifest> {
+    return Manifest.open(path.join(config.cacheDir(), 'manifest-' + repo.info.id + '.jsonl'), wait, this.signal);
+  }
+
+  // Returns the snapshot headers in the cache, or none when a backup is using it or it can't be read. They only save
+  // downloads, so a restore never waits for the cache or keeps it from a backup.
+  async cachedSnapshots(repo: Repo): Promise<Map<string, Snapshot>> {
+    try {
+      const manifest = await this.openManifest(repo, 0);
+      try {
+        return manifest.snapshots();
+      } finally {
+        await manifest.close();
+      }
+    } catch {
+      this.signal?.throwIfAborted();
+      return new Map();
+    }
+  }
+
+  // Opens the repository alone.
+  async openRepo(): Promise<{ cfg: config.Config; repo: Repo }> {
     const cfg = await config.load();
     const key = await this.loadKey();
     const backend = this.hooks.backend(cfg.storage);
@@ -307,26 +352,6 @@ export class Context {
       throw new Error(`connecting to ${backend}: ${msg}`, { cause: e });
     }
     await rememberStorage(cfg.storage, backend, repo.info.id);
-
-    // The manifest's lock keeps a second Frost process out of this repository's cache.
-    let manifest: Manifest;
-    try {
-      manifest = await Manifest.open(
-        path.join(config.cacheDir(), 'manifest-' + repo.info.id + '.jsonl'),
-        lockWait,
-        this.signal,
-      );
-    } catch (e) {
-      if (errorMessage(e).includes('another Frost process')) throw errBusy;
-      throw e;
-    }
-
-    return {
-      cfg,
-      engine: new Engine(repo, manifest),
-      close: async () => {
-        await manifest.close();
-      },
-    };
+    return { cfg, repo };
   }
 }

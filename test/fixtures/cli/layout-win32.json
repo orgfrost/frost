@@ -17,7 +17,7 @@
   {
     "name": "backup-repaired",
     "profile": "ascii",
-    "output": "\n┌  backup  memory\n│\n│  files        1,234 (2.2 kB)\n│  new data     1.2 kB in 3 chunks (750 B uploaded after compression)\n│               Uploaded again because storage was missing them.\n│\n└  Already backed up. No changes detected since snapshot maple-absurd-3f1c, saved \u003cage\u003e ago.\n\n"
+    "output": "\n┌  backup  memory\n│\n│  files        1,234 (2.2 kB)\n│  new data     1.2 kB in 3 chunks (750 B uploaded after compression)\n│               Uploaded again because storage had lost or damaged them.\n│\n└  Already backed up. No changes detected since snapshot maple-absurd-3f1c, saved \u003cage\u003e ago.\n\n"
   },
   {
     "name": "backup-kept-unchanged",
@@ -102,7 +102,7 @@
   {
     "name": "backup-repaired",
     "profile": "truecolor",
-    "output": "\n\u001b[38;2;67;83;255m┌\u001b[0m  \u001b[1mbackup\u001b[0m  \u001b[38;2;121;119;116mmemory\u001b[0m\n\u001b[38;2;67;83;255m│\u001b[0m\n\u001b[38;2;67;83;255m│\u001b[0m  \u001b[38;2;121;119;116mfiles       \u001b[0m 1,234 (2.2 kB)\n\u001b[38;2;67;83;255m│\u001b[0m  \u001b[38;2;121;119;116mnew data    \u001b[0m 1.2 kB in 3 chunks \u001b[38;2;121;119;116m(750 B uploaded after compression)\u001b[0m\n\u001b[38;2;67;83;255m│\u001b[0m               \u001b[38;2;121;119;116mUploaded again because storage was missing them.\u001b[0m\n\u001b[38;2;67;83;255m│\u001b[0m\n\u001b[38;2;67;83;255m└\u001b[0m  \u001b[38;2;63;185;80mAlready backed up.\u001b[0m No changes detected since snapshot \u001b[1mmaple-absurd-3f1c\u001b[0m, saved \u003cage\u003e ago.\n\n"
+    "output": "\n\u001b[38;2;67;83;255m┌\u001b[0m  \u001b[1mbackup\u001b[0m  \u001b[38;2;121;119;116mmemory\u001b[0m\n\u001b[38;2;67;83;255m│\u001b[0m\n\u001b[38;2;67;83;255m│\u001b[0m  \u001b[38;2;121;119;116mfiles       \u001b[0m 1,234 (2.2 kB)\n\u001b[38;2;67;83;255m│\u001b[0m  \u001b[38;2;121;119;116mnew data    \u001b[0m 1.2 kB in 3 chunks \u001b[38;2;121;119;116m(750 B uploaded after compression)\u001b[0m\n\u001b[38;2;67;83;255m│\u001b[0m               \u001b[38;2;121;119;116mUploaded again because storage had lost or damaged them.\u001b[0m\n\u001b[38;2;67;83;255m│\u001b[0m\n\u001b[38;2;67;83;255m└\u001b[0m  \u001b[38;2;63;185;80mAlready backed up.\u001b[0m No changes detected since snapshot \u001b[1mmaple-absurd-3f1c\u001b[0m, saved \u003cage\u003e ago.\n\n"
   },
   {
     "name": "backup-kept-unchanged",
@@ -187,7 +187,7 @@
   {
     "name": "backup-repaired",
     "profile": "ansi256",
-    "output": "\n\u001b[38;5;63m┌\u001b[0m  \u001b[1mbackup\u001b[0m  \u001b[38;5;102mmemory\u001b[0m\n\u001b[38;5;63m│\u001b[0m\n\u001b[38;5;63m│\u001b[0m  \u001b[38;5;102mfiles       \u001b[0m 1,234 (2.2 kB)\n\u001b[38;5;63m│\u001b[0m  \u001b[38;5;102mnew data    \u001b[0m 1.2 kB in 3 chunks \u001b[38;5;102m(750 B uploaded after compression)\u001b[0m\n\u001b[38;5;63m│\u001b[0m               \u001b[38;5;102mUploaded again because storage was missing them.\u001b[0m\n\u001b[38;5;63m│\u001b[0m\n\u001b[38;5;63m└\u001b[0m  \u001b[38;5;71mAlready backed up.\u001b[0m No changes detected since snapshot \u001b[1mmaple-absurd-3f1c\u001b[0m, saved \u003cage\u003e ago.\n\n"
+    "output": "\n\u001b[38;5;63m┌\u001b[0m  \u001b[1mbackup\u001b[0m  \u001b[38;5;102mmemory\u001b[0m\n\u001b[38;5;63m│\u001b[0m\n\u001b[38;5;63m│\u001b[0m  \u001b[38;5;102mfiles       \u001b[0m 1,234 (2.2 kB)\n\u001b[38;5;63m│\u001b[0m  \u001b[38;5;102mnew data    \u001b[0m 1.2 kB in 3 chunks \u001b[38;5;102m(750 B uploaded after compression)\u001b[0m\n\u001b[38;5;63m│\u001b[0m               \u001b[38;5;102mUploaded again because storage had lost or damaged them.\u001b[0m\n\u001b[38;5;63m│\u001b[0m\n\u001b[38;5;63m└\u001b[0m  \u001b[38;5;71mAlready backed up.\u001b[0m No changes detected since snapshot \u001b[1mmaple-absurd-3f1c\u001b[0m, saved \u003cage\u003e ago.\n\n"
   },
   {
     "name": "backup-kept-unchanged",
@@ -272,7 +272,7 @@
   {
     "name": "backup-repaired",
     "profile": "ansi",
-    "output": "\n\u001b[94m┌\u001b[0m  \u001b[1mbackup\u001b[0m  \u001b[90mmemory\u001b[0m\n\u001b[94m│\u001b[0m\n\u001b[94m│\u001b[0m  \u001b[90mfiles       \u001b[0m 1,234 (2.2 kB)\n\u001b[94m│\u001b[0m  \u001b[90mnew data    \u001b[0m 1.2 kB in 3 chunks \u001b[90m(750 B uploaded after compression)\u001b[0m\n\u001b[94m│\u001b[0m               \u001b[90mUploaded again because storage was missing them.\u001b[0m\n\u001b[94m│\u001b[0m\n\u001b[94m└\u001b[0m  \u001b[32mAlready backed up.\u001b[0m No changes detected since snapshot \u001b[1mmaple-absurd-3f1c\u001b[0m, saved \u003cage\u003e ago.\n\n"
+    "output": "\n\u001b[94m┌\u001b[0m  \u001b[1mbackup\u001b[0m  \u001b[90mmemory\u001b[0m\n\u001b[94m│\u001b[0m\n\u001b[94m│\u001b[0m  \u001b[90mfiles       \u001b[0m 1,234 (2.2 kB)\n\u001b[94m│\u001b[0m  \u001b[90mnew data    \u001b[0m 1.2 kB in 3 chunks \u001b[90m(750 B uploaded after compression)\u001b[0m\n\u001b[94m│\u001b[0m               \u001b[90mUploaded again because storage had lost or damaged them.\u001b[0m\n\u001b[94m│\u001b[0m\n\u001b[94m└\u001b[0m  \u001b[32mAlready backed up.\u001b[0m No changes detected since snapshot \u001b[1mmaple-absurd-3f1c\u001b[0m, saved \u003cage\u003e ago.\n\n"
   },
   {
     "name": "backup-kept-unchanged",

@@ -7,6 +7,7 @@ import path from 'node:path';
 import * as config from '../core/config.js';
 import { errorCode, errorMessage } from '../core/errors.js';
 import { location } from '../core/storage.js';
+import { ownerOnlyFolder } from '../platform/acl.js';
 import { printable } from '../ui/text.js';
 import { Context } from './context.js';
 import { Block, tildify } from './format.js';
@@ -94,7 +95,8 @@ async function editorCommand(named: string): Promise<string[]> {
 
   // A value that names a file is one path, even with spaces in it. Otherwise it's a command and arguments.
   const parts = (await stat(text).catch(() => undefined))?.isFile() ? [text] : text.split(/\s+/);
-  if (await findProgram(parts[0])) return parts;
+  const found = await findProgram(parts[0]);
+  if (found) return process.platform === 'win32' ? [found, ...parts.slice(1)] : parts;
 
   // `nano` on Windows usually comes with Git and isn't on the PATH.
   if (process.platform === 'win32' && /^nano(?:\.exe)?$/i.test(parts[0])) {
@@ -109,12 +111,16 @@ async function editorCommand(named: string): Promise<string[]> {
   );
 }
 
-// Finds a program by absolute path or on the PATH, trying Windows' executable extensions.
+// Finds a program by absolute path or on the PATH. On Windows, a name without an extension gets each executable one in
+// turn, because the bare name can belong to a script for another shell.
 async function findProgram(name: string): Promise<string | undefined> {
   if (path.isAbsolute(name) && (await stat(name).catch(() => undefined))?.isFile()) return name;
-  const extensions = process.platform === 'win32' ? (process.env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';') : [''];
+  const extensions =
+    process.platform === 'win32' && !path.extname(name)
+      ? (process.env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';')
+      : [''];
   for (const dir of (process.env.PATH ?? '').split(path.delimiter))
-    for (const ext of ['', ...extensions]) {
+    for (const ext of extensions) {
       const candidate = path.join(dir, name + ext);
       if ((await stat(candidate).catch(() => undefined))?.isFile()) return candidate;
     }
@@ -166,6 +172,7 @@ async function configEdit(ctx: Context, named: string): Promise<void> {
   const dir = await mkdtemp(path.join(config.dir(), '.frost-edit-'));
   const draft = path.join(dir, 'config.toml');
   try {
+    if (config.sharedFolder()) await ownerOnlyFolder(dir);
     await config.writePrivate(draft, orig);
     const prompt = ctx.prompt();
     prompt.open('config', printable(tildify(file)));
@@ -221,7 +228,7 @@ async function configEdit(ctx: Context, named: string): Promise<void> {
 
     prompt.gap();
     if (!(await prompt.confirm('yes', 'save'))) throw new Error('cancelled, nothing was saved');
-    await config.writePrivate(file, edited!);
+    await config.writePrivate(file, edited!, true);
     await storageChecked(ctx, was.storage, now!.storage);
     const done = await resync(ctx, was.schedule, now!);
     prompt.gap();

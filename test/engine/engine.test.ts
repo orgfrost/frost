@@ -3,10 +3,11 @@
 
 import assert from 'node:assert/strict';
 import { renameSync, symlinkSync, statSync, writeFileSync, utimesSync, linkSync, type BigIntStats } from 'node:fs';
-import { readFile, writeFile, mkdir, readdir, rm, utimes, symlink, stat, link } from 'node:fs/promises';
+import { chmod, readFile, writeFile, mkdir, readdir, rm, utimes, symlink, stat, link } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { newTable, split } from '../../src/core/chunker.js';
+import { Manifest } from '../../src/core/manifest.js';
 import { chunkKey } from '../../src/core/repo.js';
 import { emptyStats, newID, timeValue, compare, type FileEntry } from '../../src/core/snapshot.js';
 import { mtime } from '../../src/engine/backup.js';
@@ -171,6 +172,131 @@ test('weekly sync is bound to location and missing chunks are repaired', async t
   assert.equal(f.memory.lists, 5);
   await f.engine.backup({ paths: [f.src] });
   assert.equal(f.memory.lists, 5);
+});
+
+// Storage still lists a damaged chunk, so only remembering it makes the next backup replace it.
+test('damaged chunks are uploaded again and checked until a good copy is back', async t => {
+  const f = await fixture(t);
+  await f.write('a', 'save me');
+  await f.write('b', 'gone soon');
+  const first = await f.engine.backup({ paths: [f.src] });
+  const files = (await f.repo.loadTree(first.snapshot.id)).files.filter(v => v.type === 'file');
+  const [a, b] = files.map(v => v.chunks![0]);
+  for (const id of [a, b]) f.memory.objects.get(chunkKey(id))![40] ^= 1;
+  const found = await f.engine.verify(100);
+  assert.equal(found.failures!.length, 2);
+  assert.equal(found.known, undefined);
+
+  // The backup still has a's contents, but b was deleted from the computer.
+  await rm(path.join(f.src, 'b'));
+  await f.engine.backup({ paths: [f.src] });
+  assert.deepEqual(await f.repo.getChunk(a), Buffer.from('save me'));
+
+  // b stays a problem even with nothing sampled, through a new listing of storage, because old snapshots need it.
+  for (const full of [false, true]) {
+    const result = await f.engine.verify(0, full);
+    assert.equal(result.failures!.length, 1);
+    assert.match(result.failures![0], new RegExp(b.slice(0, 12)));
+
+    // It was reported before, so it doesn't fail backups again or make another check due.
+    assert.equal(result.known, true);
+    assert.equal(f.engine.verifyDue(), false);
+  }
+
+  // The same contents turning up again repair it.
+  await f.write('c', 'gone soon');
+  await f.engine.backup({ paths: [f.src] });
+  assert.deepEqual((await f.engine.verify(100, true)).failures, []);
+  assert.deepEqual(await f.repo.getChunk(b), Buffer.from('gone soon'));
+});
+
+test('a chunk that only failed to download is not treated as damaged', async t => {
+  const f = await fixture(t);
+  await f.write('a', 'save me');
+  await f.engine.backup({ paths: [f.src] });
+  f.memory.beforeGet = async key => {
+    if (key.startsWith('chunks/')) throw new Error('connection dropped');
+  };
+  assert.ok((await f.engine.verify(100)).failures!.length);
+  f.memory.beforeGet = undefined;
+  const { puts, lists } = f.memory;
+  await f.engine.backup({ paths: [f.src] });
+  assert.deepEqual([f.memory.puts, f.memory.lists], [puts, lists]);
+});
+
+test('a file list that cannot be read is saved again even when no files changed', async t => {
+  const f = await fixture(t);
+  await f.write('a', 'save me');
+  const first = await f.engine.backup({ paths: [f.src] });
+  const file = (await f.repo.loadTree(first.snapshot.id)).files.find(v => v.type === 'file')!.chunks![0];
+  for (const [key, blob] of f.memory.objects) if (key.startsWith('chunks/') && key !== chunkKey(file)) blob[40] ^= 1;
+  assert.ok((await f.engine.verify(100)).failures!.length);
+
+  const second = await f.engine.backup({ paths: [f.src] });
+  assert.equal(second.unchanged, false);
+  await f.repo.loadTree(second.snapshot.id);
+  assert.deepEqual((await f.engine.verify(100)).failures, []);
+});
+
+// Another computer's chunks aren't in this one's list until it lists storage again.
+test('verification accepts a newer snapshot from another computer', async t => {
+  const f = await fixture(t);
+  await f.write('a', 'mine');
+  await f.engine.backup({ paths: [f.src] });
+
+  const manifest = await Manifest.open(path.join(f.root, 'other.jsonl'));
+  t.after(() => manifest.close());
+  const other = path.join(f.root, 'other');
+  await mkdir(other);
+  await writeFile(path.join(other, 'b'), 'theirs');
+  await new Engine(f.repo, manifest).backup({ paths: [other] });
+
+  assert.deepEqual((await f.engine.verify(100)).failures, []);
+});
+
+// `sources` lists what the manifest remembers. Only files this run would have found count as deleted.
+test('the manifest forgets deleted files but keeps excluded ones and other folders', async t => {
+  const f = await fixture(t);
+  for (const name of ['keep', 'gone', 'skipped']) await f.write(name, name);
+  await mkdir(path.join(f.src, 'folder'));
+  await writeFile(path.join(f.src, 'folder', 'inner'), 'inner');
+  const other = path.join(f.root, 'elsewhere');
+  await mkdir(other);
+  await writeFile(path.join(other, 'far'), 'far');
+  await f.engine.backup({ paths: [f.src, other] });
+
+  await rm(path.join(f.src, 'gone'));
+  await f.engine.backup({ paths: [f.src], exclude: ['skipped', 'folder'] });
+  const names = () => [...f.manifest.sources()].map(p => path.posix.basename(p)).sort();
+  assert.deepEqual(names(), ['far', 'inner', 'keep', 'skipped']);
+
+  // The next run still reuses everything it remembers.
+  const { puts } = f.memory;
+  const again = await f.engine.backup({ paths: [f.src, other] });
+  assert.equal(again.snapshot.stats.new_chunks, 0);
+  assert.equal(again.snapshot.stats.files, 4);
+  assert.ok(f.memory.puts >= puts);
+});
+
+test('small uploads overlap further than large ones', async t => {
+  const f = await fixture(t);
+  for (let i = 0; i < 40; i++) await f.write('small' + i, 'contents ' + i);
+  let active = 0;
+  let most = 0;
+  f.memory.beforePut = async key => {
+    if (!key.startsWith('chunks/')) return;
+    most = Math.max(most, ++active);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    active--;
+  };
+  await f.engine.backup({ paths: [f.src] });
+  assert.equal(most, 8);
+
+  // Chunks this large fill the 4 MiB that extra uploads may hold.
+  most = 0;
+  await f.write('large', random(24 << 20));
+  await f.engine.backup({ paths: [f.src] });
+  assert.ok(most <= 5, String(most));
 });
 
 test('verification is due when its saved time is invalid or outside the daily window', async t => {
@@ -957,4 +1083,120 @@ test('modification times roundtrip before 1970 and across expanded years without
   for (const ns of values) assert.equal(timeValue(mtime({ mtimeNs: ns } as BigIntStats)), ns, String(ns));
   assert.equal(mtime({ mtimeNs: 253_402_300_845_123_456_789n } as BigIntStats), '+010000-01-01T00:00:45.123456789Z');
   assert.equal(mtime({ mtimeNs: -62_198_755_155_000_000_000n } as BigIntStats), '-000001-01-01T00:00:45Z');
+
+  // Some filesystems hold times that no date can.
+  const far = (seconds: bigint) => mtime({ mtimeNs: seconds * 1_000_000_000n + 5n } as BigIntStats);
+  assert.equal(far(9_000_000_000_000n), '+275760-09-13T00:00:00Z');
+  assert.equal(far(-9_000_000_000_000n), '-271821-04-20T00:00:00Z');
+  timeValue(far(9_000_000_000_000n));
+});
+
+// A read-only copy that differs from the snapshot is replaced like any other file.
+test('restoring in place replaces a read-only file', async t => {
+  const f = await fixture(t);
+  await f.write('locked', 'first');
+  const { snapshot } = await f.engine.backup({ paths: [f.src] });
+  const file = path.join(f.src, 'locked');
+  await writeFile(file, 'second!');
+  await chmod(file, 0o444);
+  t.after(() => chmod(file, 0o666).catch(() => {}));
+  await new Engine(f.repo).restore(snapshot.id, { include: snapshot.paths });
+  assert.equal(await readFile(file, 'utf8'), 'first');
+});
+
+// Snapshots store link targets with forward slashes, and Windows can't follow those.
+test('restored folder links lead where the originals did', async t => {
+  const f = await fixture(t);
+  const real = path.join(f.src, 'real');
+  await mkdir(real);
+  await writeFile(path.join(real, 'inside'), 'found');
+  await symlink(real, path.join(f.src, 'absolute'), 'junction');
+  const { snapshot } = await f.engine.backup({ paths: [f.src] });
+  const target = path.join(f.root, 'restored');
+  await new Engine(f.repo).restore(snapshot.id, {
+    target,
+    newTarget: true,
+    base: path.posix.dirname(snapshot.paths[0]),
+  });
+  assert.equal(await readFile(path.join(target, path.basename(f.src), 'absolute', 'inside'), 'utf8'), 'found');
+});
+
+// The damaged file has several chunks and sits between good ones, so the restore stops partway through it and has to
+// pick up again at the next file.
+test('a restore leaves out a file with a damaged chunk and restores the rest', async t => {
+  const f = await fixture(t);
+  await f.write('a', 'first');
+  await f.write('b', random(12 << 20));
+  await f.write('c', 'last');
+  const { snapshot } = await f.engine.backup({ paths: [f.src] });
+  const chunks = (await f.repo.loadTree(snapshot.id)).files.find(v => v.path.endsWith('/b'))!.chunks!;
+  assert.ok(chunks.length > 2);
+  f.memory.objects.get(chunkKey(chunks[1]))![40] ^= 1;
+
+  const target = path.join(f.root, 'out');
+  const result = await new Engine(f.repo).restore(snapshot.id, { target, newTarget: true, base: snapshot.paths[0] });
+  assert.deepEqual(
+    result.skipped.map(s => path.posix.basename(s.path)),
+    ['b'],
+  );
+  assert.match(result.skipped[0].reason, new RegExp(chunks[1].slice(0, 12)));
+  assert.equal(result.files, 2);
+  assert.equal(result.bytes, 9);
+  assert.deepEqual((await readdir(target)).sort(), ['a', 'c']);
+
+  // Restoring in place keeps whatever is there instead.
+  await writeFile(path.join(f.src, 'b'), 'mine');
+  await new Engine(f.repo).restore(snapshot.id, { include: snapshot.paths });
+  assert.equal(await readFile(path.join(f.src, 'b'), 'utf8'), 'mine');
+
+  // Storage that doesn't answer isn't damage, so the restore stops and can resume.
+  f.memory.beforeGet = async key => {
+    if (key === chunkKey(chunks[1])) throw new Error('connection dropped');
+  };
+  const resumed = path.join(f.root, 'resumed');
+  await assert.rejects(
+    new Engine(f.repo).restore(snapshot.id, { target: resumed, newTarget: true, base: snapshot.paths[0] }),
+    (error: unknown) => error instanceof RestoreError && error.result.unfinished,
+  );
+});
+
+test('a link this system refuses is left out of a restore', async t => {
+  const f = await fixture(t);
+  await f.write('a', 'kept');
+  await symlink('a', path.join(f.src, 'link'));
+  const { snapshot } = await f.engine.backup({ paths: [f.src] });
+  const root = await openRoot(f.root);
+  t.mock.method(Object.getPrototypeOf(root), 'symlink', () => {
+    throw Object.assign(new Error('privilege not held'), { code: 'EPERM' });
+  });
+  root.close();
+  const target = path.join(f.root, 'out');
+  const result = await new Engine(f.repo).restore(snapshot.id, { target, newTarget: true, base: snapshot.paths[0] });
+  assert.match(result.skipped[0].reason, /privilege not held/);
+  assert.deepEqual(await readdir(target), ['a']);
+});
+
+test('one damaged snapshot header does not hide the others, and is new only once', async t => {
+  const f = await fixture(t);
+  await f.write('a', 'one');
+  const first = await f.engine.backup({ paths: [f.src] });
+  await f.write('a', 'two');
+  const second = await f.engine.backup({ paths: [f.src] });
+  f.memory.objects.get('snapshots/' + first.snapshot.id)![40] ^= 1;
+  await f.manifest.setSnapshots([]);
+
+  const found = await f.engine.refreshSnapshots();
+  assert.deepEqual(
+    found.snaps.map(s => s.id),
+    [second.snapshot.id],
+  );
+  assert.deepEqual(found.unreadable, [first.snapshot.id]);
+  assert.equal((await f.engine.verify(10)).known, undefined);
+  assert.equal((await f.engine.verify(10)).known, true);
+
+  // Storage that doesn't answer still fails instead of looking like damage.
+  f.memory.beforeGet = async () => {
+    throw new Error('connection dropped');
+  };
+  await assert.rejects(f.engine.refreshSnapshots(), /connection dropped/);
 });

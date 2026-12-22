@@ -4,6 +4,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { cacheDir } from '../core/config.js';
+import { asError } from '../core/errors.js';
 import { isDefaultPermafrost, permafrostAccountPage } from '../core/permafrost.js';
 import { shorten, shortOf, diff } from '../core/snapshot.js';
 import { ago, localTime } from '../core/time.js';
@@ -33,7 +34,7 @@ import {
   wrapStyled,
   type Style,
 } from './render.js';
-import { RestoreState, restoreContent, restoreHints, pickerStartFolder, carryOn, asError } from './restore.js';
+import { RestoreState, restoreContent, restoreHints, pickerStartFolder, carryOn } from './restore.js';
 import { runTerminal, type TerminalOptions } from './terminal.js';
 import { FileTree, covered } from './tree.js';
 import type { BrowserRepo, Snapshot, Config, State, Change } from './types.js';
@@ -145,8 +146,9 @@ export class BrowserModel {
   exited = false;
 
   // `snapLayout` holds the snapshot list's rows, each a date heading or an index into `snaps`. `snapPositions` maps
-  // each snapshot to its row, and `marked` is the snapshot marked with [m] for comparison.
+  // each snapshot to its row, `unreadable` lists snapshots left out because their headers are damaged, and `marked` is the snapshot marked with [m] for comparison.
   snaps: Snapshot[] = [];
+  unreadable: string[] = [];
   snapLayout: { header?: string; idx?: number }[] = [];
   snapPositions: number[] = [];
   snapCountW = 0;
@@ -295,11 +297,13 @@ export class BrowserModel {
   // already loaded. The list rebuilds even after a failure so the cursor and mark stay valid.
   async loadSnaps(): Promise<void> {
     try {
-      this.snaps = (await this.repo.snapshots(this.st.known, this.signal))
+      const unreadable: string[] = [];
+      this.snaps = (await this.repo.snapshots(this.st.known, this.signal, id => unreadable.push(id)))
         .filter(s => s.id)
         .sort(
           (a, b) => new Date(b.time).getTime() - new Date(a.time).getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
         );
+      this.unreadable = unreadable;
       this.err = undefined;
     } catch (e) {
       this.err = asError(e);
@@ -681,7 +685,10 @@ export class BrowserModel {
     let left = style('title', 'FROST');
     let crumb = '';
     if (this.screen === 'snapshots')
-      crumb = 'snapshots' + (this.snaps.length ? `  ${this.snapCur + 1} of ${this.snaps.length}` : '');
+      crumb =
+        'snapshots' +
+        (this.snaps.length ? `  ${this.snapCur + 1} of ${this.snaps.length}` : '') +
+        (this.unreadable.length ? `, ${this.unreadable.length} unreadable` : '');
     else if (this.screen === 'files' && this.snap) {
       const id = this.shortID(this.snap.id);
       const iw = Math.min(width(id), Math.max(Math.trunc((this.innerW() - 12) / 2), 8));
@@ -766,7 +773,10 @@ export class BrowserModel {
   summary(): string {
     const row = (k: string, v: string) => cutTo(style('dim', padPlain(k, 13)) + v, Math.max(this.innerW() - 4, 1));
     const rows: string[] = [];
-    if (!this.snaps.length) rows.push(row('snapshots', style('text', 'none yet, run `frost backup`')));
+    if (!this.snaps.length)
+      rows.push(
+        row('snapshots', style('text', this.unreadable.length ? 'none readable' : 'none yet, run `frost backup`')),
+      );
     else {
       const s = this.snaps[0];
       rows.push(
@@ -774,6 +784,9 @@ export class BrowserModel {
         row('protected', style('text', `${s.stats.files} files, ${humanBytes(s.stats.bytes)}`)),
       );
     }
+
+    if (this.unreadable.length)
+      rows.push(row('unreadable', style('caution', `${this.unreadable.length} left out, see \`frost status\``)));
 
     const last = this.st.last;
     if (last && (this.st.hasLast ?? true)) {
@@ -799,7 +812,10 @@ export class BrowserModel {
           ? style('dim', 'not checked yet')
           : !v.failures?.length
             ? style('good', 'ok ') + style('text', `${v.checked} objects checked ${ago(v.time)}`)
-            : style('error', `${v.failures.length} problems found ${ago(v.time)}`),
+            : v.known
+              ? style('caution', `${v.failures.length} earlier problem${v.failures.length === 1 ? '' : 's'}, `) +
+                style('text', 'checked ' + ago(v.time))
+              : style('error', `${v.failures.length} problems found ${ago(v.time)}`),
       ),
     );
     const w = Math.max(...rows.map(width));
@@ -831,7 +847,9 @@ export class BrowserModel {
     const h = this.bodyH();
     if (!this.snaps.length)
       return this.center(
-        style('text', 'No snapshots yet. Run ') + style('bold', 'frost backup') + style('text', ' first.'),
+        this.unreadable.length
+          ? style('text', 'No snapshot can be read. See ') + style('bold', 'frost status') + style('text', '.')
+          : style('text', 'No snapshots yet. Run ') + style('bold', 'frost backup') + style('text', ' first.'),
       );
 
     const detail = w >= 90;
@@ -1281,11 +1299,11 @@ export class BrowserModel {
         {
           include: rs.paths,
           ...(rs.dest !== 2 ? { target: rs.folder, newTarget: true, base: rs.base } : {}),
+          // The spinner redraws ten times a second, so progress only has to be recorded.
           progress: p => {
             rs.done = p.files;
             rs.total = p.totalFiles;
             rs.current = p.path;
-            this.onChange?.();
           },
         },
         this.signal,

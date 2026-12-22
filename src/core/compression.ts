@@ -4,69 +4,15 @@ import { constants, zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 
 export const maxPlaintextSize = 256 << 20;
 const bufferSize = (size: number): number => Math.max(16384, Math.min((8 << 20) + 16384, size + 16384));
-const fast = { [constants.ZSTD_c_compressionLevel]: 1, [constants.ZSTD_c_windowLog]: 23 };
-const matched = { ...fast, [constants.ZSTD_c_strategy]: constants.ZSTD_dfast, [constants.ZSTD_c_minMatch]: 4 };
 
-function encode(data: Buffer, params: typeof fast): Buffer {
-  return zstdCompressSync(data, { chunkSize: bufferSize(data.length), params });
-}
+// Level 3 with up to 8 MiB of history, so a repeat anywhere in a chunk is found. Higher levels take several times as long
+// for a few percent more.
+const params = { [constants.ZSTD_c_compressionLevel]: 3, [constants.ZSTD_c_windowLog]: 23 };
 
-// Checks delimiters and repetition in bounded samples. Repeated code templates keep the fast match finder, while varied
-// source can benefit from shorter matches.
-function codeLike(data: Buffer): boolean {
-  const size = 2048;
-  const parts = [
-    data.subarray(0, size),
-    data.subarray((data.length - size) >>> 1, ((data.length - size) >>> 1) + size),
-    data.subarray(-size),
-  ];
-  for (const part of parts) {
-    let controls = 0;
-    for (let i = 0; i < part.length; i += 16) {
-      const byte = part[i];
-      if ((byte < 32 && byte !== 9 && byte !== 10 && byte !== 13) || byte === 127) if (++controls > 3) return false;
-    }
-  }
-  const sample = parts.find(part => [...'(){}'].every(c => part.includes(c)));
-  if (!sample) return false;
-  let repeated = 0;
-  for (let i = 0; i < 256; i += 32)
-    if (sample.indexOf(sample.subarray(i, i + 16), i + 16) >= 0 && ++repeated >= 3) return false;
-  return true;
-}
-
-// Chooses from byte patterns, including when the object is an interior file chunk. Small compressed containers benefit
-// from short matches without another full compression pass.
-function plan(data: Buffer): { params: typeof fast; refine: boolean } {
-  if (data.length <= 64 << 10) {
-    const zip = data.length >= 4 && data.readUInt32LE(0) === 0x04034b50;
-    const gzip = data.length >= 3 && data[0] === 0x1f && data[1] === 0x8b && data[2] === 8;
-    const pdf =
-      data.length >= 5 &&
-      data.readUInt32BE(0) === 0x25504446 &&
-      data[4] === 45 &&
-      data.subarray(0, 4096).includes('/FlateDecode');
-    if (zip || gzip || pdf) return { params: matched, refine: false };
-  }
-  if (data.length >= 8 << 10 && codeLike(data)) return { params: matched, refine: false };
-  return { params: fast, refine: data.length <= 64 << 10 };
-}
-
-function worthRefining(data: Buffer, output: Buffer): boolean {
-  return output.length >= 128 && output.length >= data.length / 8 && output.length < data.length;
-}
-
-// Only unclassified objects up to 64 KiB can get a second full pass. Already compact and incompressible outputs skip
-// refinement. Every result remains an ordinary zstd frame.
+// Returns the data itself when compression doesn't make it smaller. Even an empty zstd frame takes nine bytes.
 export function compress(data: Buffer): Buffer {
-  // Even an empty zstd frame takes nine bytes.
   if (data.length <= 9) return data;
-  const { params, refine } = plan(data);
-  let output = encode(data, params);
-  if (refine && worthRefining(data, output)) {
-    const candidate = encode(data, matched);
-    if (candidate.length < output.length) output = candidate;
-  }
+  const output = zstdCompressSync(data, { chunkSize: bufferSize(data.length), params });
   return output.length < data.length ? output : data;
 }
 

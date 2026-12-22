@@ -55,7 +55,7 @@ export function jobNote(cfg: config.Config, applied = true): string {
 // Updates the job when config.toml asks for a different one than Frost installed. Returns the line to print, or '' when
 // they already match. Without a recorded job, there's nothing to compare against, so the job is left alone. A change
 // already waiting for the running scheduled backup was reported when it began waiting.
-export async function reconcileJob(ctx: Context, cfg: config.Config, force = false): Promise<string> {
+async function reconcileJob(ctx: Context, cfg: config.Config, force = false): Promise<string> {
   const runs = await loadRuns();
   if (runs.job === undefined) return '';
   const failed = (err: unknown) =>

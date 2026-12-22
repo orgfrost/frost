@@ -8,11 +8,19 @@ import { errorMessage } from '../core/errors.js';
 import { resolve, restoreBase, shorten, shortOf } from '../core/snapshot.js';
 import { ago, localTime } from '../core/time.js';
 import { slash } from '../engine/exclude.js';
-import { besideFolder, newRestoreFolder, canOverwrite, RestoreError } from '../engine/index.js';
+import {
+  besideFolder,
+  canOverwrite,
+  Engine,
+  newRestoreFolder,
+  RestoreError,
+  skippedHint,
+  unreadableText,
+} from '../engine/index.js';
 import { humanBytes, printable } from '../ui/text.js';
 import { frostCommand } from './command.js';
 import { Context } from './context.js';
-import { humanCount, statusLine, tildify } from './format.js';
+import { humanCount, nativePath, plural, statusLine, tildify } from './format.js';
 import { requireConfirmation } from './prompt.js';
 
 interface RestoreFlags {
@@ -62,111 +70,129 @@ export async function runRestore(ctx: Context, args: string[], flags: RestoreFla
       throw new Error("there's no folder at " + tildify(flags.to));
   }
 
-  const app = await ctx.openApp();
-  try {
-    // Paths are made slash-separated to match the snapshot's. Without any, a new folder is laid out from the snapshot's
-    // own folders, and `--overwrite` restores everything in place.
-    const snaps = await app.engine.repo.snapshots(app.engine.manifest!.snapshots(), ctx.signal);
-    const snap = resolve(snaps, args[0]);
-    const rerunInclude = args.slice(1).map(p => slash(path.resolve(config.expand(p))));
-    const rerun = rerunCommand(snap.id, rerunInclude, {
-      ...flags,
-      ...(process.env.FROST_CONFIG_DIR ? { configDir: path.resolve(config.dir()) } : {}),
-      ...(process.env.FROST_CACHE_DIR ? { cacheDir: path.resolve(config.cacheDir()) } : {}),
-    });
-    const include = rerunInclude.length || flags.overwrite ? rerunInclude : snap.paths;
+  // A restore needs only the repository, so a backup can run beside it.
+  const { repo } = await ctx.openRepo();
+  // Paths are made slash-separated to match the snapshot's. Without any, a new folder is laid out from the snapshot's
+  // own folders, and `--overwrite` restores everything in place.
+  const unreadable: string[] = [];
+  const snaps = await repo.snapshots(await ctx.cachedSnapshots(repo), ctx.signal, id => unreadable.push(id));
+  const wanted = args[0].trim().toLowerCase();
+  if (unreadable.length && (!snaps.length || (wanted && unreadable.some(id => id.startsWith(wanted)))))
+    throw new Error(
+      unreadableText(unreadable) +
+        (snaps.length ? '. Choose another snapshot from `frost status --all`' : '. No other snapshots are left'),
+    );
+  const snap = resolve(snaps, args[0]);
+  const rerunInclude = args.slice(1).map(p => slash(path.resolve(config.expand(p))));
+  const rerun = rerunCommand(snap.id, rerunInclude, {
+    ...flags,
+    ...(process.env.FROST_CONFIG_DIR ? { configDir: path.resolve(config.dir()) } : {}),
+    ...(process.env.FROST_CACHE_DIR ? { cacheDir: path.resolve(config.cacheDir()) } : {}),
+  });
+  const include = rerunInclude.length || flags.overwrite ? rerunInclude : snap.paths;
 
-    // Checks the destination before showing anything. A new folder may pick up an unfinished restore of the same
-    // snapshot and paths.
-    let base = restoreBase(include);
-    let target = '';
-    let resume = false;
-    if (flags.beside) {
-      try {
-        ({ dir: target, resume } = await besideFolder(base, snap.id, include));
-      } catch (err) {
-        throw new Error('cannot restore alongside original files: ' + errorMessage(err) + '. Use --to <dir> instead');
-      }
-    } else if (flags.to) ({ dir: target, resume } = await newRestoreFolder(flags.to, snap.id, include));
-    else {
-      try {
-        await canOverwrite(include.length ? include : snap.paths);
-      } catch (err) {
-        throw new Error(
-          'cannot overwrite original files: ' + errorMessage(err) + '. Use --beside or --to <dir> instead',
-        );
-      }
-    }
-
-    const prompt = ctx.prompt();
-    prompt.open('restore ' + shortOf(shorten(snaps), snap.id), localTime(snap.time) + ' (' + ago(snap.time) + ')');
-    prompt.gap();
-    prompt.row('paths', include.length ? include.map(printable).join('\n') : 'everything');
-    if (target)
-      prompt.row(
-        'into',
-        printable(tildify(target)) + (resume ? ctx.fmt.dim(', carrying on with the unfinished restore there') : ''),
-      );
-    else {
-      // Restoring in place has no base, so every file goes back to its original path.
-      base = '';
-      prompt.warnRow('into', 'original locations ' + ctx.fmt.caution('(existing files will be replaced)'));
-    }
-    if (flags.overwrite && !flags.yes) {
-      prompt.gap();
-      await requireConfirmation(prompt.yesNo('Go ahead?', false));
-    }
-
-    // Progress redraws at most every 100 ms. The checking phase compares what's already on disk.
-    let last = 0;
+  // Checks the destination before showing anything. A new folder may pick up an unfinished restore of the same
+  // snapshot and paths.
+  let base = restoreBase(include);
+  let target = '';
+  let resume = false;
+  if (flags.beside) {
     try {
-      const res = await app.engine.restore(
-        snap.id,
-        {
-          target,
-          newTarget: !!target,
-          base,
-          include,
-          progress:
-            ctx.outputTTY && ctx.ansiOK
-              ? pr => {
-                  if (Date.now() - last < 100) return;
-                  last = Date.now();
-                  const name = ctx.fmt.dim(printable(path.posix.basename(pr.path)));
-                  statusLine(
-                    ctx.fmt.write,
-                    ctx.fmt.railed(
-                      pr.checking
-                        ? `checking what's already there, ${humanBytes(pr.bytes)} of ${humanBytes(pr.totalBytes)}  ${name}`
-                        : `${humanCount(pr.files)}/${humanCount(pr.totalFiles)} files, ${humanBytes(pr.bytes)} of ${humanBytes(pr.totalBytes)}  ${name}`,
-                    ),
-                    ctx.width,
-                  );
-                }
-              : undefined,
-        },
-        ctx.signal,
-      );
-      if (ctx.outputTTY && ctx.ansiOK) ctx.fmt.write('\r\x1b[K');
-      prompt.gap();
-      prompt.close(
-        ctx.fmt.good('Restored') +
-          ` ${humanCount(res.files)} files (${humanBytes(res.bytes)}), every chunk checked against its hash.`,
-      );
+      ({ dir: target, resume } = await besideFolder(base, snap.id, include));
     } catch (err) {
-      // An unfinished restore keeps what's done, and the error says how to carry on.
-      if (ctx.outputTTY && ctx.ansiOK) ctx.fmt.write('\r\x1b[K');
-      if (err instanceof RestoreError && err.result.unfinished)
-        throw new Error(
-          err.message +
-            '\n\nCompleted files and unfinished restore data have been preserved. To resume, run' +
-            (rerun.startsWith('& ') ? ' the following in PowerShell' : '') +
-            ':\n\n  ' +
-            rerun,
-        );
-      throw err;
+      throw new Error('cannot restore alongside original files: ' + errorMessage(err) + '. Use --to <dir> instead');
     }
-  } finally {
-    await app.close();
+  } else if (flags.to) ({ dir: target, resume } = await newRestoreFolder(flags.to, snap.id, include));
+  else {
+    try {
+      await canOverwrite(include.length ? include : snap.paths);
+    } catch (err) {
+      throw new Error('cannot overwrite original files: ' + errorMessage(err) + '. Use --beside or --to <dir> instead');
+    }
+  }
+
+  const prompt = ctx.prompt();
+  prompt.open('restore ' + shortOf(shorten(snaps), snap.id), localTime(snap.time) + ' (' + ago(snap.time) + ')');
+  prompt.gap();
+  if (unreadable.length) prompt.warnRow('left out', ctx.fmt.caution(unreadableText(unreadable)));
+  prompt.row('paths', include.length ? include.map(printable).join('\n') : 'everything');
+  if (target)
+    prompt.row(
+      'into',
+      printable(tildify(target)) + (resume ? ctx.fmt.dim(', carrying on with the unfinished restore there') : ''),
+    );
+  else {
+    // Restoring in place has no base, so every file goes back to its original path.
+    base = '';
+    prompt.warnRow('into', 'original locations ' + ctx.fmt.caution('(existing files will be replaced)'));
+  }
+  if (flags.overwrite && !flags.yes) {
+    prompt.gap();
+    await requireConfirmation(prompt.yesNo('Go ahead?', false));
+  }
+
+  // Progress redraws at most every 100 ms. The checking phase compares what's already on disk.
+  let last = 0;
+  try {
+    const res = await new Engine(repo).restore(
+      snap.id,
+      {
+        target,
+        newTarget: !!target,
+        base,
+        include,
+        progress:
+          ctx.outputTTY && ctx.ansiOK
+            ? pr => {
+                if (Date.now() - last < 100) return;
+                last = Date.now();
+                const name = ctx.fmt.dim(printable(path.posix.basename(pr.path)));
+                statusLine(
+                  ctx.fmt.write,
+                  ctx.fmt.railed(
+                    pr.checking
+                      ? `checking what's already there, ${humanBytes(pr.bytes)} of ${humanBytes(pr.totalBytes)}  ${name}`
+                      : `${humanCount(pr.files)}/${humanCount(pr.totalFiles)} files, ${humanBytes(pr.bytes)} of ${humanBytes(pr.totalBytes)}  ${name}`,
+                  ),
+                  ctx.width,
+                );
+              }
+            : undefined,
+      },
+      ctx.signal,
+    );
+    if (ctx.outputTTY && ctx.ansiOK) ctx.fmt.write('\r\x1b[K');
+    prompt.gap();
+    if (res.skipped.length) {
+      prompt.warnRow(
+        'skipped',
+        ctx.fmt.caution(plural(res.skipped.length, 'item') + " couldn't be restored:") +
+          res.skipped
+            .map(s => `\n  ${printable(nativePath(s.path))}\n    ${ctx.fmt.dim(printable(s.reason))}`)
+            .join('') +
+          '\n' +
+          ctx.fmt.dim(skippedHint),
+      );
+      prompt.gap();
+      throw new Error(
+        `restored ${plural(res.files, 'file')} (${humanBytes(res.bytes)}), but left out ${plural(res.skipped.length, 'item')}`,
+      );
+    }
+    prompt.close(
+      ctx.fmt.good('Restored') +
+        ` ${humanCount(res.files)} files (${humanBytes(res.bytes)}), every chunk checked against its hash.`,
+    );
+  } catch (err) {
+    // An unfinished restore keeps what's done, and the error says how to carry on.
+    if (ctx.outputTTY && ctx.ansiOK) ctx.fmt.write('\r\x1b[K');
+    if (err instanceof RestoreError && err.result.unfinished)
+      throw new Error(
+        err.message +
+          '\n\nCompleted files and unfinished restore data have been preserved. To resume, run' +
+          (rerun.startsWith('& ') ? ' the following in PowerShell' : '') +
+          ':\n\n  ' +
+          rerun,
+      );
+    throw err;
   }
 }

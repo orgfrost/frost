@@ -8,8 +8,9 @@
 //   2. Open the target. A new restore folder gets a locked marker, so only the same restore can resume in it.
 //   3. Unless the target is new, check what's already there. Complete files are skipped, and partial files keep their
 //      matching leading chunks.
-//   4. Download the missing chunks in order, finishing each file as its last chunk arrives.
-//   5. Create symlinks, then apply folder modes and times, deepest first.
+//   4. Download the missing chunks in order, finishing each file as its last chunk arrives. A file whose chunk storage
+//      has lost is left out, and the rest carry on.
+//   5. Create symlinks, leaving out any this system refuses, then apply folder modes and times, deepest first.
 
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -17,6 +18,7 @@ import { setImmediate as yieldIO } from 'node:timers/promises';
 import { chunks, newTable, type Table } from '../core/chunker.js';
 import { parseID } from '../core/crypto.js';
 import { errorCode, errorMessage, lockBusy } from '../core/errors.js';
+import { ChunkError, isLost } from '../core/repo.js';
 import { safeRel, restoreRel, short, isRoot, timeValue, compare } from '../core/snapshot.js';
 import {
   directory,
@@ -54,6 +56,9 @@ export const partialName = (id: string, p: string): string =>
 
 // Backup skips partial files.
 export const isPartial = (name: string): boolean => /^\.frost-partial-[a-f0-9]{16}$/.test(name);
+
+// What to try for items a restore left out, as the CLI and the browser word it.
+export const skippedHint = 'Another snapshot may still have a good copy. Everything else was restored and checked.';
 
 export const restoreFolderName = (id: string): string => 'frost-restore-' + short(id);
 
@@ -168,10 +173,24 @@ export async function canOverwrite(paths: string[]): Promise<void> {
   }
 }
 
-// Represents a handle for the folder that holds a destination. `close()` leaves the shared target handle open.
-interface Parent {
-  root: RootDirectory;
-  close(): void;
+// Represents a handle for the folder that holds a destination. Every use of it is closed on its own, and the folder
+// closes with the last one. The shared target handle stays open.
+class Parent {
+  private uses = 1;
+
+  constructor(
+    readonly root: RootDirectory,
+    private readonly shared: boolean,
+  ) {}
+
+  share(): Parent {
+    this.uses++;
+    return this;
+  }
+
+  close(): void {
+    if (--this.uses === 0 && !this.shared) this.root.close();
+  }
 }
 
 // Opens the folder that will hold `out`. Inside a target, it's opened through the retained target handle, so no restore
@@ -182,15 +201,9 @@ async function restoreParent(out: string, target?: string, targetRoot?: RootDire
     if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
       throw new Error('restore path escapes the target');
     const root = directory(targetRoot, relative, { create: true, mode: 0o755 });
-    return {
-      root,
-      close: () => {
-        if (root !== targetRoot) root.close();
-      },
-    };
+    return new Parent(root, root === targetRoot);
   }
-  const root = await openRoot(path.dirname(out), { create: true, trustedFinalLink: true });
-  return { root, close: () => root.close() };
+  return new Parent(await openRoot(path.dirname(out), { create: true, trustedFinalLink: true }), false);
 }
 
 // Runs every step even when some fail, and returns the first error.
@@ -244,7 +257,7 @@ interface Pending {
 
 // Represents one restore run. Its fields hold the state the steps share.
 class RestoreRun {
-  readonly res: RestoreResult = { files: 0, dirs: 0, bytes: 0, unfinished: false };
+  readonly res: RestoreResult = { files: 0, dirs: 0, bytes: 0, unfinished: false, skipped: [] };
   readonly target?: string;
   readonly base: string;
   readonly include: string[];
@@ -253,6 +266,9 @@ class RestoreRun {
   targetRoot?: RootDirectory;
   fresh = false;
   mark?: RootFile;
+
+  // Holds the folder opened last. Files come in path order, so the next one is usually in it too.
+  recent?: { folder: string; parent: Parent };
 
   // Tracks the partial file being written. It's named `activeName` in `activeParent`, holds `activeLength` bytes so far
   // and looked like `activeStat` after the last write.
@@ -326,6 +342,23 @@ class RestoreRun {
 
   dest(f: File): string {
     return this.target ? path.join(this.target, this.relOf(f.path)) : f.path;
+  }
+
+  // Opens the folder that will hold `out`, or uses the one that's already open.
+  async parentOf(out: string): Promise<Parent> {
+    const folder = path.dirname(out);
+    if (this.recent?.folder !== folder) {
+      const parent = await restoreParent(out, this.target, this.targetRoot);
+      this.closeRecent();
+      this.recent = { folder, parent };
+    }
+    return this.recent!.parent.share();
+  }
+
+  closeRecent(): void {
+    const recent = this.recent;
+    this.recent = undefined;
+    recent?.parent.close();
   }
 
   report(name: string): void {
@@ -477,7 +510,7 @@ class RestoreRun {
   async checkExisting(): Promise<void> {
     for (const r of this.regular) {
       this.signal?.throwIfAborted();
-      const parent = await restoreParent(r.out, this.target, this.targetRoot);
+      const parent = await this.parentOf(r.out);
       try {
         const name = path.basename(r.out);
         const st = existing(parent.root, name);
@@ -536,7 +569,7 @@ class RestoreRun {
     let len = 0;
     async function* input() {
       let offset = 0;
-      const buffer = Buffer.allocUnsafe(1024 * 1024);
+      const buffer = Buffer.allocUnsafe(Math.min(1024 * 1024, Math.max(before.size, 1)));
       for (;;) {
         signal?.throwIfAborted();
         const read = file.read(buffer, 0, buffer.length, offset);
@@ -560,15 +593,34 @@ class RestoreRun {
   // 4. Downloading and finishing files
 
   // Downloads every missing chunk across the selection. Chunks arrive in request order, so each one belongs to the
-  // active file, `regular[next]`.
+  // active file, `regular[next]`. A chunk that storage lost or damaged costs only that file, and downloading starts
+  // again from the file after it. Storage that can't be reached still stops the restore, so it can resume later.
   async download(): Promise<void> {
-    const ids = this.regular.flatMap(r => (r.done ? [] : (r.f.chunks ?? []).slice(r.have)));
-    await this.e.repo.fetch(
-      ids,
-      this.e.downloaders > 0 ? this.e.downloaders : 8,
-      (_i, data) => this.write(data),
-      this.signal,
-    );
+    for (;;) {
+      const ids = this.regular.slice(this.next).flatMap(r => (r.done ? [] : (r.f.chunks ?? []).slice(r.have)));
+      try {
+        await this.e.repo.fetch(
+          ids,
+          this.e.downloaders > 0 ? this.e.downloaders : 8,
+          (_i, data) => this.write(data),
+          this.signal,
+        );
+        return;
+      } catch (err) {
+        this.signal?.throwIfAborted();
+        if (!(err instanceof ChunkError) || !isLost(err) || !this.active) throw err;
+        this.progress.bytes -= this.activeLength;
+        this.discard();
+        this.activeLength = 0;
+        this.need = 0;
+        this.res.skipped.push({
+          path: this.regular[this.next].f.path,
+          reason: `storage lost or damaged its data (chunk ${err.id.slice(0, 12)})`,
+        });
+        this.next++;
+        await this.settle();
+      }
+    }
   }
 
   // Appends one downloaded chunk to the active partial file and finishes the file when it was the last one.
@@ -625,7 +677,7 @@ class RestoreRun {
   // active only once it's open, with its name and the bytes it holds set together. A failure after that keeps a partial
   // file with data for a resume and removes an empty one, and a failure before it leaves the folder alone.
   async activate(r: Pending): Promise<void> {
-    this.activeParent = r.parent ?? (await restoreParent(r.out, this.target, this.targetRoot));
+    this.activeParent = r.parent ?? (await this.parentOf(r.out));
     r.parent = undefined;
     const name = partialName(this.id, r.f.path);
     const active =
@@ -656,7 +708,7 @@ class RestoreRun {
   // A destination that's already complete only gets its mode and time put right.
   async touchUp(r: Pending): Promise<void> {
     const ns = timeValue(r.f.mtime);
-    const parent = await restoreParent(r.out, this.target, this.targetRoot);
+    const parent = await this.parentOf(r.out);
     let file: RootFile | undefined;
     try {
       file = parent.root.open(path.basename(r.out), { read: true });
@@ -728,11 +780,19 @@ class RestoreRun {
     for (const f of files.filter(f => f.type === 'symlink')) {
       this.signal?.throwIfAborted();
       const out = this.dest(f);
-      const parent = await restoreParent(out, this.target, this.targetRoot);
+      const parent = await this.parentOf(out);
       const tmp = '.frost-restore-' + randomUUID();
       let error: unknown;
       try {
-        parent.root.symlink(f.target ?? '', tmp);
+        try {
+          parent.root.symlink(f.target ?? '', tmp);
+        } catch (cause) {
+          // Windows needs a privilege for some links, and some filesystems have none.
+          if (!['EPERM', 'EACCES', 'EINVAL', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'].includes(errorCode(cause) ?? ''))
+            throw cause;
+          this.res.skipped.push({ path: f.path, reason: "this system can't create the link: " + errorMessage(cause) });
+          continue;
+        }
         parent.root.rename(tmp, parent.root, path.basename(out));
       } catch (cause) {
         error = cause;
@@ -756,6 +816,7 @@ class RestoreRun {
   // Folder modes and times go last, deepest first, so file writes can't change a folder's time and a restrictive mode
   // can't block the folders below it. The placeholder name makes `restoreParent` open the folder itself.
   async restoreFolders(files: File[]): Promise<void> {
+    this.closeRecent();
     for (const f of files.filter(f => f.type === 'dir').sort((a, b) => compare(b.path, a.path))) {
       this.signal?.throwIfAborted();
       const parent = await restoreParent(path.join(this.dest(f), '.frost-directory'), this.target, this.targetRoot);
@@ -787,6 +848,7 @@ class RestoreRun {
         }
       },
       () => this.activeParent?.close(),
+      () => this.closeRecent(),
       () => this.mark?.close(),
       () => {
         if (this.mark && this.completed) {

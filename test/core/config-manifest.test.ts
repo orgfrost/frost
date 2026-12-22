@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, readFile, rm, appendFile, stat, symlink, readdir, link } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -168,6 +169,28 @@ test('manifest rejects hardlinked journals before truncating or appending outsid
     await manifest.close();
   }
 });
+
+// icacls prints one line per permission, and a file closed to everyone else has a single one.
+test(
+  'secrets in a chosen config folder are closed to other Windows accounts',
+  { skip: process.platform !== 'win32' },
+  async t => {
+    const folder = await mkdtemp(path.join(os.tmpdir(), 'frost-private-acl-'));
+    const saved = process.env.FROST_CONFIG_DIR;
+    process.env.FROST_CONFIG_DIR = folder;
+    t.after(async () => {
+      if (saved === undefined) delete process.env.FROST_CONFIG_DIR;
+      else process.env.FROST_CONFIG_DIR = saved;
+      await rm(folder, { recursive: true, force: true });
+    });
+    const file = path.join(folder, 'key');
+    await writePrivate(file, 'words', true);
+    assert.equal(await readFile(file, 'utf8'), 'words');
+    const { stdout } = spawnSync('icacls', [file], { encoding: 'utf8', windowsHide: true });
+    assert.equal(stdout.match(/:\([A-Z(),]+\)/g)?.length, 1, stdout);
+    assert.match(stdout, /:\(F\)/);
+  },
+);
 
 test('private writes replace files and destination symlinks without touching targets', async t => {
   const folder = await mkdtemp(path.join(os.tmpdir(), 'frost-config-'));
@@ -346,6 +369,52 @@ test('manifest compacts bounded journals without losing cached state', async t =
   const reopened = await Manifest.open(file);
   assert.equal(reopened.getMeta('large'), payload);
   await reopened.close();
+});
+
+// The first journal is what earlier releases wrote, down to its key order. Compaction splits the state over several lines,
+// and a reopened journal waits until it doubles before compacting again.
+test('manifest reads earlier journals and does not compact again on every open', async t => {
+  const folder = await mkdtemp(path.join(os.tmpdir(), 'frost-manifest-lines-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const file = path.join(folder, 'cache.jsonl');
+  const id = 'ab'.repeat(32);
+  const entry = { size: 3, mtime: '2026-01-01T00:00:00Z', chunks: [id] };
+  const line = (record: object) =>
+    JSON.stringify({
+      ...record,
+      checksum: createHash('sha256').update(JSON.stringify(record)).digest('hex'),
+    }) + '\n';
+  await writeFile(
+    file,
+    line({
+      format: 1,
+      sequence: 1,
+      operation: 'state',
+      value: { chunks: [[id, 3]], files: [['/a é', entry]], snapshots: [], meta: [['large', 'x'.repeat(20 << 20)]] },
+    }) + line({ format: 1, sequence: 2, operation: 'batch', value: [{ operation: 'files', value: [['/b', entry]] }] }),
+  );
+  let m = await Manifest.open(file);
+  assert.deepEqual(m.file('/a é'), entry);
+  assert.equal(m.hasChunks([id]), true);
+
+  // Under twice the state's size, writes only append.
+  await m.putMeta('more', 'y'.repeat(15 << 20));
+  await m.close();
+  m = await Manifest.open(file);
+  const before = (await stat(file)).size;
+  await m.putMeta('small', 1);
+  assert.ok((await stat(file)).size > before);
+  await m.putMeta('more', 'z'.repeat(15 << 20));
+
+  // Past it, the journal is rewritten, and the new one reads back the same.
+  await m.batch(tx => tx.removeFiles(['/b']));
+  assert.ok((await stat(file)).size < before + (15 << 20));
+  await m.close();
+  m = await Manifest.open(file);
+  assert.deepEqual([...m.sources()], ['/a é']);
+  assert.equal(m.hasChunk(id), true);
+  assert.equal(m.getMeta('small'), 1);
+  await m.close();
 });
 
 // The lock file starts with a stale record. Ownership comes from the OS lock, never from that record, and Frost never

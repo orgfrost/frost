@@ -5,10 +5,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import test, { type TestContext } from 'node:test';
+import { defaultConfig } from '../../src/core/config.js';
+import { Key } from '../../src/core/crypto.js';
 import { readBounded } from '../../src/core/http.js';
 import { APIError, defaultPermafrostURL, PermafrostBackend } from '../../src/core/permafrost.js';
+import { isLost, Repo } from '../../src/core/repo.js';
 import { S3Backend, signV4, type S3Config } from '../../src/core/s3.js';
-import { errConditionalUnsupported, hash, type Backend } from '../../src/core/storage.js';
+import { errConditionalUnsupported, hash } from '../../src/core/storage.js';
 import { conformance } from '../support.js';
 
 // Starts an HTTP server on a random loopback port and returns its base URL. Handler errors become 500 responses, and
@@ -306,6 +309,12 @@ test('Permafrost refuses redirects, remote HTTP, URL credentials, cursor cycles 
   });
   await assert.rejects(new PermafrostBackend(damaged, 'test').get('a'), /checksum/);
 
+  // The checksum fails before anything is decrypted, and the chunk still counts as damaged rather than unreachable.
+  const key = Key.fromMaster(Buffer.alloc(32));
+  const repo = new Repo(new PermafrostBackend(damaged, 'test'), key, { version: 2, id: '0'.repeat(16), created: '' });
+  await assert.rejects(repo.getChunk('ab'.repeat(32)), isLost);
+  key.destroy();
+
   // An oversized response would only be downloaded again, so it fails after one request.
   let oversized = 0;
   const large = await server(t, (_, res) => {
@@ -403,6 +412,33 @@ test('S3 reference server conditional writes, signed paths, list pagination and 
   await conformance(backend);
   assert.equal(backend.toString(), 's3://bucket/backups/');
   assert.ok(backend.location().includes('127.0.0.1:'));
+});
+
+test('S3 retries the client errors that ask for it and no others', async () => {
+  const config = { ...defaultConfig().storage.s3, endpoint: 'localhost', bucket: 'b', region: 'r' };
+  for (const [status, code, tries] of [
+    [400, 'RequestTimeout', 2],
+    [409, 'ConditionalRequestConflict', 2],
+    [400, 'InvalidRequest', 1],
+  ] as const) {
+    let calls = 0;
+    const backend = new S3Backend(
+      config,
+      async () => {
+        const failed = ++calls === 1;
+        return {
+          status: failed ? status : 200,
+          headers: {},
+          body: Buffer.from(failed ? `<Error><Code>${code}</Code></Error>` : ''),
+        };
+      },
+      async () => {},
+    );
+    const result = backend.putNew('snapshots/a', Buffer.from('x'));
+    if (tries === 1) await assert.rejects(result, new RegExp(code));
+    else await result;
+    assert.equal(calls, tries);
+  }
 });
 
 test('S3 download limits and unsupported conditional creation fail closed', async t => {

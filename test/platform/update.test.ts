@@ -172,6 +172,25 @@ test('signed release installs staged scripts and runtime, then commits current v
 
 // `release()` checks one named release the way `latest()` checks the newest, and `installRelease` takes what it
 // returns. A tag without a build for this platform, or one that isn't a version, is refused.
+// A failed update keeps every version, because nothing new was activated.
+test('an update deletes versions older than the one it replaces only after activating', async t => {
+  const f = await fixture(t);
+  for (const name of ['v0.9.0', 'v1.0.0']) await mkdir(path.join(f.root, 'versions', name), { recursive: true });
+  const versions = async () => (await promises.readdir(path.join(f.root, 'versions'))).sort();
+  await assert.rejects(
+    installRelease(await latest(f.options), f.root, {
+      ...f.options,
+      probe: async () => {
+        throw new Error('probe failed');
+      },
+    }),
+    /probe failed/,
+  );
+  assert.deepEqual(await versions(), ['v0.9.0', 'v1.0.0']);
+  await installRelease(await latest(f.options), f.root, f.options);
+  assert.deepEqual(await versions(), ['v1.0.0', f.version]);
+});
+
 test('a named release is checked like the latest one', async t => {
   const f = await fixture(t);
   const rel = await release(f.version, f.options);

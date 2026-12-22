@@ -127,7 +127,7 @@ Backs up configured paths, uploading only data that changed. Unchanged states sa
 | `--exclude <pattern>` | Appends an exclusion pattern for this run. Repeatable |
 | `--no-verify` | Skips post-backup spot verification |
 
-After saving a snapshot, Frost downloads and validates a random sample of chunks (`verify.sample`). If verification fails, `frost backup` exits with status `1`.
+After saving a snapshot, Frost downloads and validates a random sample of chunks (`verify.sample`). If verification finds a new problem, `frost backup` exits with status `1`. Problems that an earlier check already reported show as a warning on every backup until they're repaired.
 
 In an interactive terminal, `frost backup` asks for confirmation if a scheduled backup is due within an hour or completed within the previous hour.
 
@@ -180,6 +180,12 @@ Use `-y` or `--yes` to skip confirmation prompts when using `--overwrite`.
 
 `--overwrite` requires snapshots from a compatible OS. Files that already match the snapshot aren't downloaded again. Restores refuse to write through an unsafe link above a destination, as [Native filesystem operations](ARCHITECTURE.md#native-filesystem-operations) explains.
 
+### Items that can't be restored
+
+A file whose data storage has lost or damaged is left out, and so is a link this system refuses to create. Frost restores everything else, lists each item with the reason and exits with status `1`. With `--overwrite`, the file already there stays as it is.
+
+A snapshot whose header is damaged is left out of `frost restore`, `frost status` and `frost browse` with a warning.
+
 ### Interrupted restores
 
 If a restore stops, Frost prints the command that resumes it. The rerun skips files that are already done and continues a partial file from its last good chunk. A restore folder keeps a `.frost-restore` marker until the restore finishes.
@@ -217,7 +223,7 @@ The updater checks the release signature and checksum and tests the new version 
 
 ### Automatic updates
 
-After scheduled backups, Frost checks for a new release at most every 20 hours and installs it while `update.auto` is on. With `update.auto` set to `false`, only `frost update` installs updates.
+After scheduled backups, Frost checks for a new release at most every 20 hours and installs it while `update.auto` is on. A release already found by `frost update --check` installs without waiting for the next check. With `update.auto` set to `false`, only `frost update` installs updates.
 
 ## `frost config`
 
@@ -319,4 +325,4 @@ With `schedule.catch_up` on, a backup missed while the computer was asleep or of
 
 ## Exit codes
 
-Frost exits with code `0` on success and code `1` on error, including failed backups or failed verification checks.
+Frost exits with code `0` on success and code `1` on error, including failed backups, new verification failures and restores that leave something out.

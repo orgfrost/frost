@@ -1,6 +1,7 @@
 // Opens the installation folder through trusted, retained handles and holds the OS lock that keeps the installer and
-// updater from running at the same time.
+// updater from running at the same time. Both use it to delete old versions before they let go of the lock.
 
+import { readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import {
   backend,
@@ -123,4 +124,20 @@ export async function installationLock(root: string): Promise<InstallationLock> 
       },
     },
   );
+}
+
+// Deletes what earlier installs and updates left behind, once a new version is active and while the lock is held. The
+// version before it stays, because a process still running it loads some of its scripts as it goes. Anything that can't
+// be deleted waits for the next update.
+export async function removeOldVersions(root: string, version: string, previous: unknown): Promise<void> {
+  const remove = async (folder: string, old: (name: string) => boolean) => {
+    for (const entry of await readdir(folder, { withFileTypes: true }).catch(() => []))
+      if (entry.isDirectory() && old(entry.name))
+        await rm(path.join(folder, entry.name), { recursive: true, force: true }).catch(() => {});
+  };
+  await remove(root, name => /^\.frost-(?:update|install)-/.test(name));
+
+  // Without a different version recorded before this one, there's no telling which other version may still be running.
+  if (typeof previous === 'string' && previous !== version)
+    await remove(path.join(root, 'versions'), name => /^v\d/.test(name) && name !== version && name !== previous);
 }

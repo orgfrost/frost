@@ -25,8 +25,8 @@ if (!/^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$/.te
 if (!/^v26\.(?:[1-9]\d+)\.\d+$/.test(manifest.nodeVersion || ''))
   throw new Error('Unsupported package runtime version');
 
-// The install lock comes from the package's own scripts.
-const { installationLock } = await import(
+// The install lock and the clean-up of old versions come from the package's own scripts.
+const { installationLock, removeOldVersions } = await import(
   pathToFileURL(path.join(source, 'versions', version, 'src/platform/install-lock.js')).href
 );
 const platform = process.platform === 'win32' ? 'windows' : process.platform;
@@ -249,10 +249,15 @@ try {
 
   // Activates the version by writing `current.json` last. Until it lands, `launch.mjs` keeps starting the previous
   // version.
+  const previous = await readFile(path.join(root, 'current.json'), 'utf8')
+    .then(text => JSON.parse(text).version)
+    .catch(() => undefined);
   await unlock.check();
   await syncWrite(path.join(stage, 'current.json'), JSON.stringify({ version }) + '\n', 0o600);
   await rename(path.join(stage, 'current.json'), path.join(root, 'current.json'));
   await syncDir(root);
+
+  await removeOldVersions(root, version, previous);
 
   // A running old runtime can't be deleted yet. Frost removes leftover `.old` runtimes when it next starts.
   if (oldRuntime) await rm(oldRuntime).catch(() => {});

@@ -55,6 +55,9 @@ export const errConditionalUnsupported = new Error(
   'storage must support conditional object creation (If-None-Match: *)',
 );
 
+// Thrown when storage says itself that the object it sent isn't what was uploaded.
+export class DamagedObjectError extends Error {}
+
 // The storage's top folder is missing, like a drive that isn't connected or a server folder that's gone. Its code lets
 // scheduled backups wait for it a little while, the way they wait for the network.
 export class MissingRootError extends Error {

@@ -8,6 +8,7 @@ import { sleep } from './abort.js';
 import { oversized, request, type HTTPResponse, type Transport } from './http.js';
 import {
   attempts,
+  DamagedObjectError,
   errExists,
   errNotFound,
   hash,
@@ -46,7 +47,7 @@ export function permafrostName(url: string): string {
 }
 
 // Permafrost servers may use plain http only on these hosts.
-export function isLoopback(host: string): boolean {
+function isLoopback(host: string): boolean {
   host = host.replace(/^\[|\]$/g, '');
   return (
     host === 'localhost' ||
@@ -227,7 +228,7 @@ export class PermafrostBackend implements Backend {
     }
     const checksum = response.headers['x-content-sha256'];
     if (checksum && hash(response.body) !== checksum)
-      throw new Error(`permafrost get ${key}: body doesn't match its checksum`);
+      throw new DamagedObjectError(`permafrost get ${key}: body doesn't match its checksum`);
     return response.body;
   }
 

@@ -12,7 +12,7 @@ const pad = (n: number) => String(n).padStart(2, '0');
 //   date      2026-03-04
 //   time      05:06
 //   heading   Wed 04 Mar 2026
-export type TimeForm = 'minute' | 'second' | 'date' | 'time' | 'heading';
+type TimeForm = 'minute' | 'second' | 'date' | 'time' | 'heading';
 
 export function localTime(t: string | Date, form: TimeForm = 'minute'): string {
   const d = new Date(t);

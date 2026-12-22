@@ -8,7 +8,7 @@ import { mkdtemp, writeFile, readFile, rm, utimes } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { installationDirectory, installationLock } from '../../src/platform/install-lock.js';
+import { installationDirectory, installationLock, removeOldVersions } from '../../src/platform/install-lock.js';
 import { replaceRuntime } from '../../src/platform/update.js';
 
 // Ownership comes from the OS lock, so a marker naming a dead PID neither blocks a new owner nor gets rewritten by one.
@@ -174,3 +174,26 @@ test(
     assert.deepEqual(fs.readdirSync(root), []);
   },
 );
+
+// The version before the active one may still be running. Files, links and names Frost doesn't use are left alone.
+test('old versions and abandoned staging folders go, but the previous version stays', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'frost-old-versions-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const name of ['v1.0.0', 'v1.1.0', 'v1.2.0', 'v1.3.0-rc.1', 'mine'])
+    fs.mkdirSync(path.join(root, 'versions', name, 'src'), { recursive: true });
+  for (const name of ['.frost-update-abc', '.frost-install-abc', 'runtime']) fs.mkdirSync(path.join(root, name));
+  await writeFile(path.join(root, '.frost-update.lock'), '');
+  const versions = () => fs.readdirSync(path.join(root, 'versions')).sort();
+
+  // Installing the active version again, or not knowing what came before, deletes no versions.
+  await removeOldVersions(root, 'v1.2.0', 'v1.2.0');
+  await removeOldVersions(root, 'v1.2.0', undefined);
+  assert.equal(versions().length, 5);
+  assert.deepEqual(fs.readdirSync(root).sort(), ['.frost-update.lock', 'runtime', 'versions']);
+
+  await removeOldVersions(root, 'v1.2.0', 'v1.1.0');
+  assert.deepEqual(versions(), ['mine', 'v1.1.0', 'v1.2.0']);
+
+  // A missing folder isn't an error.
+  await removeOldVersions(path.join(root, 'nowhere'), 'v1.2.0', 'v1.1.0');
+});

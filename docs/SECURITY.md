@@ -104,7 +104,7 @@ Installers and updaters obtain an OS-level installation lock, flush extracted fi
 | `schedule-*.json` | Scheduler tracking state | `0600` on POSIX |
 | `frost.log` | Scheduled backup log | `0600` on POSIX |
 
-Files on Windows inherit permissions from the user profile, while the `ssh` directory is explicitly locked to the active user account.
+Files on Windows inherit permissions from the user profile, while the `ssh` directory is explicitly locked to the active user account. When `FROST_CONFIG_DIR` or `--config-dir` names a folder, `key` and `config.toml` are locked to that account too, because the folder may be open to others.
 
 ## Verifying downloads manually
 

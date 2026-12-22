@@ -44,6 +44,7 @@ export interface VerifyResult {
   time: string;
   checked: number;
   failures?: unknown[];
+  known?: boolean;
 }
 
 // `State` holds what the CLI already knows when the browser opens, so the home screen can show it straight away.
@@ -63,6 +64,7 @@ export interface RestoreResult {
   dirs?: number;
   bytes: number;
   unfinished?: boolean;
+  skipped?: { path: string; reason: string }[];
 }
 
 export interface RestoreOptions {
@@ -78,7 +80,8 @@ export interface RestoreOptions {
 export interface BrowserRepo {
   label: string;
   fingerprint: string;
-  snapshots(known?: State['known'], signal?: AbortSignal): Promise<Snapshot[]>;
+  // Calls `unreadable` for each snapshot whose header is lost or damaged, and leaves it out.
+  snapshots(known?: State['known'], signal?: AbortSignal, unreadable?: (id: string) => void): Promise<Snapshot[]>;
   loadTree(id: string, signal?: AbortSignal): Promise<Tree>;
   restore(id: string, opts: RestoreOptions, signal?: AbortSignal): Promise<RestoreResult>;
 }

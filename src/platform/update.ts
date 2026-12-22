@@ -7,7 +7,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { extractArchive, type ArchiveEntry } from './archive.js';
 import { run, type Runner } from './command.js';
-import { installationDirectory, installationLock } from './install-lock.js';
+import { installationDirectory, installationLock, removeOldVersions } from './install-lock.js';
 import { installationRoot, runtimePath } from './runtime.js';
 import { verifySSHSig, releaseKey } from './signature.js';
 export { errBusy } from './install-lock.js';
@@ -548,13 +548,19 @@ export async function installRelease(
     await syncDir(path.join(root, 'runtime'));
     await syncDir(root);
 
+    const pointer = path.join(root, 'current.json');
+    const previous = await readFile(pointer, 'utf8')
+      .then(text => JSON.parse(text).version as unknown)
+      .catch(() => undefined);
+
     // Checks root again right before the commit. Writing current.json through a temporary file and a rename switches
     // launch.mjs to the new version in one step.
     await unlock.check();
     const current = path.join(root, '.current-' + randomUUID() + '.json');
     await syncedWrite(current, JSON.stringify({ version: manifest.version }) + '\n');
-    await rename(current, path.join(root, 'current.json'));
+    await rename(current, pointer);
     await syncDir(root);
+    await removeOldVersions(root, manifest.version, previous);
   } finally {
     try {
       if (stage) await rm(stage, { recursive: true, force: true });

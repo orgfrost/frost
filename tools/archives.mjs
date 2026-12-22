@@ -2,7 +2,7 @@
 // packages, and zip for Frost's Windows packages. Writers use zero times and owners and sort names by their bytes, so
 // the same input always gives the same archive.
 
-import { deflateRawSync, gzipSync } from 'node:zlib';
+import { crc32, deflateRawSync, gzipSync } from 'node:zlib';
 
 // Reads an uncompressed ustar archive into { name, type, data } entries. Each 512-byte header holds the name at 0, the
 // octal size at 124, the checksum at 148, the type at 156 and a name prefix at 345. The checksum counts its own field
@@ -78,18 +78,6 @@ export function writeTar(entries) {
   // Two zero blocks end the archive.
   parts.push(Buffer.alloc(1024));
   return gzipSync(Buffer.concat(parts), { level: 9 });
-}
-
-// Computes CRC-32 with the reflected polynomial zip uses.
-const crcTable = Array.from({ length: 256 }, (_, n) => {
-  for (let i = 0; i < 8; i++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
-  return n >>> 0;
-});
-
-function crc32(bytes) {
-  let n = 0xffffffff;
-  for (const value of bytes) n = crcTable[(n ^ value) & 255] ^ (n >>> 8);
-  return (n ^ 0xffffffff) >>> 0;
 }
 
 // Writes { name, data, mode } entries as a zip of deflated files: each local header and its data, then the central

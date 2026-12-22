@@ -9,7 +9,7 @@ import type { BackupOptions, LastRun, RestoreOptions, VerifyResult } from './typ
 import { refreshSnapshots, verify } from './verify.js';
 export * from './types.js';
 export * from './restore.js';
-export { goneText } from './verify.js';
+export { goneText, unreadableText } from './verify.js';
 
 export class Engine {
   // Limits concurrent chunk uploads and downloads.
@@ -49,10 +49,11 @@ export class Engine {
     return this.manifest?.getMeta<VerifyResult>('verify');
   }
 
-  // Verification is due when the last check is missing, failed, invalid, more than a day old or dated in the future.
+  // Verification is due when the last check is missing, found something new, invalid, more than a day old or dated in
+  // the future.
   verifyDue(): boolean {
     const v = this.lastVerify();
     const age = v ? Date.now() - Date.parse(v.time) : Infinity;
-    return !v || !!v.failures?.length || !Number.isFinite(age) || age < 0 || age > 24 * 3600_000;
+    return !v || (!!v.failures?.length && !v.known) || !Number.isFinite(age) || age < 0 || age > 24 * 3600_000;
   }
 }

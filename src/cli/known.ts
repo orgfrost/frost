@@ -78,7 +78,7 @@ export const movable = (...storages: (config.Storage | undefined)[]) =>
 export const repositoryParts = 'frost.repo, chunks/, snapshots/, and trees/';
 
 // Explains how to move existing backups to `shown`.
-export const moveHint = (shown: string) => 'move the entire repository folder (' + repositoryParts + ') to ' + shown;
+const moveHint = (shown: string) => 'move the entire repository folder (' + repositoryParts + ') to ' + shown;
 
 // Lists the settings that decide where backups live. After a change of backend, nothing else is compared.
 function changedStorage(a: config.Storage, b: config.Storage): { key: string; was: string; now: string }[] {

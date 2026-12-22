@@ -15,6 +15,15 @@ export const errLocked = new Error('another Frost process is running against thi
 // Journals over 1 GiB are refused.
 const maxJournal = 1 << 30;
 
+// The journal is compacted once it reaches twice its last compacted size. It's never compacted below 32 MiB, and always
+// before it could grow past the limit.
+const minCompact = 32 << 20;
+const maxCompact = maxJournal - (64 << 20);
+const compactAfter = (size: number): number => Math.min(Math.max(minCompact, size * 2), maxCompact);
+
+// A compacted journal holds this many chunks or files per line, so no line outgrows the longest string V8 allows.
+const compactBatch = 50_000;
+
 // Every replay failure gives the same advice, since the manifest is only a cache.
 const corrupt = 'manifest cache is corrupted; delete it to force rebuilding state from storage';
 
@@ -33,6 +42,7 @@ interface ManifestTransaction {
   addChunks(chunks: Map<string, number> | Record<string, number>): void;
   replaceChunks(ids: string[]): void;
   putFiles(entries: Map<string, FileEntry> | Record<string, FileEntry>): void;
+  removeFiles(sources: string[]): void;
   putSnapshot(snapshot: Snapshot): void;
   setSnapshots(snapshots: Snapshot[]): void;
   putMeta(name: string, value: unknown): void;
@@ -48,8 +58,28 @@ interface Transaction {
   checksum: string;
 }
 
-function hash(value: string): string {
-  return createHash('sha256').update(value).digest('hex');
+// Every line ends with its checksum field, which this many bytes hold: `,"checksum":"`, 64 hex digits and `"}`.
+const checksumField = ',"checksum":"';
+const checksumBytes = checksumField.length + 64 + 2;
+
+// Builds one journal line from a value that's already JSON.
+function journalLine(sequence: number, operation: Operation, value: string): Buffer {
+  const record = `{"format":1,"sequence":${sequence},"operation":"${operation}","value":${value}`;
+  const checksum = createHash('sha256').update(record).update('}').digest('hex');
+  return Buffer.from(`${record}${checksumField}${checksum}"}\n`);
+}
+
+// Checks a line's checksum against its own bytes and returns the transaction, or `undefined` when either is wrong.
+function readLine(line: Buffer): Transaction | undefined {
+  const end = line.length - checksumBytes;
+  if (end <= 0) return undefined;
+  const checksum = createHash('sha256').update(line.subarray(0, end)).update('}').digest('hex');
+  if (line.toString('latin1', end) !== `${checksumField}${checksum}"}`) return undefined;
+  try {
+    return JSON.parse(line.toString()) as Transaction;
+  } catch {
+    return undefined;
+  }
 }
 
 export class Manifest {
@@ -65,7 +95,7 @@ export class Manifest {
   #poison: unknown;
   #journalBytes = 0;
   // The journal is compacted once it reaches this size.
-  #compactAt = 32 << 20;
+  #compactAt = minCompact;
 
   private constructor(
     private name: string,
@@ -125,23 +155,20 @@ export class Manifest {
       // Replays in order. A wrong format, sequence or checksum fails closed.
       const manifest = new Manifest(name, handle, { directory, file: native });
       manifest.#journalBytes = data.length;
-      for (const line of data.toString('utf8').split('\n').filter(Boolean)) {
-        let transaction: Transaction;
-        try {
-          transaction = JSON.parse(line);
-        } catch {
-          throw new Error(corrupt);
-        }
-        if (!transaction || typeof transaction !== 'object') throw new Error(corrupt);
-        const { checksum, ...record } = transaction;
-        if (
-          record.format !== 1 ||
-          record.sequence !== manifest.#sequence + 1 ||
-          checksum !== hash(JSON.stringify(record))
-        )
-          throw new Error(corrupt);
-        manifest.#apply(record.operation, record.value);
-        manifest.#sequence = record.sequence;
+      let compacted = 0;
+      for (let at = 0; at < data.length;) {
+        const end = data.indexOf(10, at);
+        const line = data.subarray(at, end);
+        at = end + 1;
+        if (!line.length) continue;
+        const transaction = readLine(line);
+        if (transaction?.format !== 1 || transaction.sequence !== manifest.#sequence + 1) throw new Error(corrupt);
+        manifest.#apply(transaction.operation, transaction.value);
+        manifest.#sequence = transaction.sequence;
+
+        // A compacted journal says how many lines its state takes, so its size sets when to compact next.
+        if (transaction.operation === 'state') compacted = 1 + ((transaction.value as { more?: number }).more ?? 0);
+        if (transaction.sequence === compacted) manifest.#compactAt = compactAfter(at);
       }
       return manifest;
     } catch (error) {
@@ -166,7 +193,10 @@ export class Manifest {
         this.#chunks = new Map((value as string[]).map(id => [parseID(id), 0]));
         break;
       case 'files':
-        for (const [source, entry] of value as [string, FileEntry][]) this.#files.set(source, entry);
+        // A null entry forgets a file.
+        for (const [source, entry] of value as [string, FileEntry | null][])
+          if (entry) this.#files.set(source, entry);
+          else this.#files.delete(source);
         break;
       case 'snapshot': {
         const snapshot = value as Snapshot;
@@ -185,7 +215,7 @@ export class Manifest {
         for (const operation of value as { operation: Operation; value: unknown }[])
           this.#apply(operation.operation, operation.value);
         break;
-      // A compacted journal starts with the whole state.
+      // A compacted journal starts with its state. The rest of it can follow in ordinary lines.
       case 'state': {
         const state = value as {
           chunks: [string, number][];
@@ -209,17 +239,15 @@ export class Manifest {
   // journal can't drift apart.
   #mutate(operation: Operation, value: unknown): Promise<void> {
     if (this.#closed) return Promise.reject(new Error('manifest is closed'));
-    const clean = JSON.parse(JSON.stringify(value)) as unknown;
+    const text = JSON.stringify(value);
     const work = this.#tail.then(async () => {
       if (this.#poison) throw this.#poison;
       try {
         if (this.#journalBytes >= this.#compactAt) await this.#compact();
         if (this.handle.stat().nlink !== 1) throw new Error('manifest cache must have one hardlink');
-        const record = { format: 1, sequence: this.#sequence + 1, operation, value: clean };
-        const raw = JSON.stringify({ ...record, checksum: hash(JSON.stringify(record)) }) + '\n';
+        const bytes = journalLine(this.#sequence + 1, operation, text);
 
         // Makes positional writes at the end of the journal, then flushes it.
-        const bytes = Buffer.from(raw);
         let written = 0;
         while (written < bytes.length) {
           const n = this.handle.write(
@@ -233,7 +261,7 @@ export class Manifest {
         }
         this.handle.sync();
 
-        this.#apply(operation, clean);
+        this.#apply(operation, JSON.parse(text));
         this.#sequence++;
         this.#journalBytes += bytes.length;
       } catch (error) {
@@ -245,26 +273,38 @@ export class Manifest {
     return work;
   }
 
-  // Rewrites the journal as one `state` transaction. The new file is flushed before it replaces the old one through the
-  // held directory handle, so a crash leaves one complete journal.
+  // Rewrites the journal as one `state` line, followed by lines holding the chunks and files. The new file is flushed
+  // before it replaces the old one through the held directory handle, so a crash leaves one complete journal.
   async #compact(): Promise<void> {
-    const record = {
-      format: 1,
-      sequence: 1,
-      operation: 'state',
-      value: {
-        chunks: [...this.#chunks],
-        files: [...this.#files],
-        snapshots: [...this.#snapshots],
-        meta: [...this.#meta],
-      },
+    const batches: ['chunks' | 'files', unknown[]][] = [];
+    for (const [operation, entries] of [
+      ['chunks', [...this.#chunks]],
+      ['files', [...this.#files]],
+    ] as ['chunks' | 'files', unknown[]][])
+      for (let i = 0; i < entries.length; i += compactBatch)
+        batches.push([operation, entries.slice(i, i + compactBatch)]);
+    const state = {
+      chunks: [],
+      files: [],
+      snapshots: [...this.#snapshots],
+      meta: [...this.#meta],
+      more: batches.length,
     };
-    const raw = JSON.stringify({ ...record, checksum: hash(JSON.stringify(record)) }) + '\n';
     const temporary = this.name + '.' + randomUUID();
     const directory = this.lock.directory;
     const file = directory.open(temporary, { write: true, create: true, exclusive: true, mode: 0o600 });
     try {
-      file.writeFile(raw);
+      let size = 0;
+      const append = (line: Buffer) => {
+        for (let at = 0; at < line.length;) {
+          const n = file.write(line, at, line.length - at, size).bytesWritten;
+          if (!n) throw new Error('manifest write made no progress');
+          at += n;
+          size += n;
+        }
+      };
+      append(journalLine(1, 'state', JSON.stringify(state)));
+      batches.forEach(([operation, entries], i) => append(journalLine(i + 2, operation, JSON.stringify(entries))));
       file.sync();
       file.close();
       this.handle.close();
@@ -276,10 +316,9 @@ export class Manifest {
         // Reopens the journal by name even if the rename failed, so the handle stays usable.
         this.handle = directory.open(this.name, { read: true, write: true, mode: 0o600 });
       }
-      this.#sequence = 1;
-      this.#journalBytes = Buffer.byteLength(raw);
-      // The next compaction waits until the journal doubles and never comes before 32 MiB.
-      this.#compactAt = Math.max(32 << 20, this.#journalBytes * 2);
+      this.#sequence = 1 + batches.length;
+      this.#journalBytes = size;
+      this.#compactAt = compactAfter(size);
     } finally {
       file.close();
       try {
@@ -296,9 +335,9 @@ export class Manifest {
     return !this.#closed && this.#chunks.has(id);
   }
 
-  // Returns true only when every ID is a lowercase chunk ID that the manifest knows.
+  // Returns true only when the manifest knows every ID.
   hasChunks(ids: string[]): boolean {
-    return !this.#closed && ids.every(id => /^[a-f0-9]{64}$/.test(id) && this.#chunks.has(id));
+    return !this.#closed && ids.every(id => this.#chunks.has(id));
   }
 
   anyChunks(): boolean {
@@ -347,6 +386,11 @@ export class Manifest {
   file(source: string): FileEntry | undefined {
     const file = this.#closed ? undefined : this.#files.get(source);
     return file && { size: file.size, mtime: file.mtime, chunks: file.chunks.slice() };
+  }
+
+  // Lists the source files the manifest remembers.
+  sources(): Iterable<string> {
+    return this.#closed ? [] : this.#files.keys();
   }
 
   putFiles(entries: Map<string, FileEntry> | Record<string, FileEntry>): Promise<void> {
@@ -399,6 +443,13 @@ export class Manifest {
       putFiles: entries => {
         const pairs = entries instanceof Map ? [...entries] : Object.entries(entries);
         if (pairs.length) add('files', pairs);
+      },
+      removeFiles: sources => {
+        if (sources.length)
+          add(
+            'files',
+            sources.map(source => [source, null]),
+          );
       },
       putSnapshot: snapshot => add('snapshot', snapshot),
       setSnapshots: snapshots => add('snapshots', snapshots),

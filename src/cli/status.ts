@@ -5,14 +5,15 @@ import * as config from '../core/config.js';
 import { errorMessage } from '../core/errors.js';
 import { newestFirst, shortOf, shorten, type Snapshot } from '../core/snapshot.js';
 import { ago, localTime } from '../core/time.js';
-import { Engine, goneText } from '../engine/index.js';
+import { goneText, unreadableText } from '../engine/index.js';
 import * as update from '../platform/update.js';
 import { humanBytes, printable } from '../ui/text.js';
-import { missingList, readUsage, usageNotice } from './backup.js';
+import { earlierHint, earlierText, missingList, readUsage, usageNotice } from './backup.js';
 import { Context } from './context.js';
 import { Block, humanCount, inTime, plural } from './format.js';
 import { loadKnown, movable, repositoryParts, StorageError } from './known.js';
 import { loadRuns, nextBackup } from './runs.js';
+import { running } from './sync.js';
 import { updateSummary, updateStatePath } from './update.js';
 
 // Returns the next-backup row and how bad it is, where 0 is fine, 1 is a warning and 2 is a failure. The next backup
@@ -125,7 +126,7 @@ export async function runStatus(ctx: Context, verify: boolean, all: boolean): Pr
       block.gap();
     }
 
-    const { snaps, missing } = await engine.refreshSnapshots(ctx.signal);
+    const { snaps, missing, unreadable } = await engine.refreshSnapshots(ctx.signal);
     snaps.sort(newestFirst);
     const short = shorten(snaps);
     const last = engine.lastBackup();
@@ -155,6 +156,19 @@ export async function runStatus(ctx: Context, verify: boolean, all: boolean): Pr
         fmt.good('ok ') + ago(last.time) + fmt.dim('  ' + shortOf(short, last.snapshot_id ?? '')),
       );
 
+    // A scheduled run that failed before it reached the backups left no trace in the row above.
+    const runs = await loadRuns();
+    const run = runs.run;
+    if (run?.scheduled && !run.ok && !running(ctx, runs) && !(last && Date.parse(last.time) >= Date.parse(run.started)))
+      block.failRow(
+        'scheduled',
+        fmt.error('last run failed') +
+          ' ' +
+          ago(run.finished ?? run.started) +
+          ': ' +
+          (run.error ? fmt.errorText(run.error) : 'it stopped before it finished'),
+      );
+
     const [next, level] = await nextRun(ctx, app.cfg);
     if (level === 2) block.failRow('next backup', next);
     else if (level === 1) block.warnRow('next backup', next);
@@ -164,6 +178,15 @@ export async function runStatus(ctx: Context, verify: boolean, all: boolean): Pr
     if (!lastCheck) block.row('health', fmt.dim('not checked yet'));
     else if (!lastCheck.failures?.length)
       block.row('health', fmt.good('ok ') + `${lastCheck.checked} objects checked ${ago(lastCheck.time)}`);
+    else if (lastCheck.known)
+      block.warnRow(
+        'health',
+        fmt.caution(earlierText(lastCheck.failures.length)) +
+          `, checked ${ago(lastCheck.time)}` +
+          lastCheck.failures.map(s => '\n' + printable(s)).join('') +
+          '\n' +
+          fmt.dim(earlierHint),
+      );
     else
       block.failRow(
         'health',
@@ -192,6 +215,14 @@ export async function runStatus(ctx: Context, verify: boolean, all: boolean): Pr
       if (used.message) block.warnRow('storage', fmt.caution(usageNotice(used)) + '\n' + fmt.dim(amount));
       else block.row('storage', amount);
     }
+
+    if (unreadable.length)
+      block.warnRow(
+        'unreadable',
+        fmt.caution(unreadableText(unreadable)) +
+          '\n' +
+          fmt.dim('Left out of the list below. Other snapshots still work.'),
+      );
 
     // `missing` counts snapshots the manifest knew about that storage no longer has.
     if (missing)

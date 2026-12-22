@@ -67,6 +67,8 @@ export interface VerifyResult {
   checked: number;
   total: number;
   failures?: string[];
+  // Set when an earlier check already reported every failure, and no backup since then has had the data to repair it.
+  known?: boolean;
 }
 
 // `checking` is true while a resumed or overwrite restore compares files that are already there.
@@ -92,6 +94,8 @@ export interface RestoreResult {
   dirs: number;
   bytes: number;
   unfinished: boolean;
+  // Items left out because storage lost their data or this system can't create them. Everything else was restored.
+  skipped: { path: string; reason: string }[];
 }
 
 // Defines what backup, restore and verification need from an engine. The manifest is optional because restore works

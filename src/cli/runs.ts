@@ -23,7 +23,15 @@ export interface Runs {
   job?: string;
   pending?: string;
   waiter?: number;
-  run?: { id: string; started: string; scheduled: boolean; pid?: number; finished?: string; ok?: boolean };
+  run?: {
+    id: string;
+    started: string;
+    scheduled: boolean;
+    pid?: number;
+    finished?: string;
+    ok?: boolean;
+    error?: string;
+  };
 }
 
 export const runsPath = () => path.join(config.cacheDir(), 'schedule-' + config.dirTag() + '.json');
@@ -88,12 +96,13 @@ export async function rememberStart(scheduled: boolean, at: Date): Promise<strin
   return id;
 }
 
-// Records how a backup ended, unless a later one has started since.
-export const rememberFinish = (id: string, ok: boolean, at: Date) =>
+// Records how a backup ended, and why if it failed, unless a later one has started since.
+export const rememberFinish = (id: string, ok: boolean, at: Date, error?: string) =>
   updateRuns(r => {
     if (r.run?.id !== id) return false;
     r.run.finished = at.toISOString();
     r.run.ok = ok;
+    if (error) r.run.error = error;
     return true;
   });
 

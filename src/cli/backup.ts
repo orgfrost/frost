@@ -9,7 +9,14 @@ import { causes, errorCode, errorMessage } from '../core/errors.js';
 import { shorten, shortOf, compare } from '../core/snapshot.js';
 import type { Backend, Usage } from '../core/storage.js';
 import { ago, localTime } from '../core/time.js';
-import { changesNone, type BackupResult, type Changes, type Engine, type Progress } from '../engine/index.js';
+import {
+  changesNone,
+  type BackupResult,
+  type Changes,
+  type Engine,
+  type Progress,
+  type VerifyResult,
+} from '../engine/index.js';
 import { existing, openRoot, sameFile, type RootFile } from '../platform/fs-root.js';
 import { humanBytes, printable, sentence, strip, truncateLeft } from '../ui/text.js';
 import { Context, errBusy, type App, type LogFile } from './context.js';
@@ -81,7 +88,7 @@ export async function runBackup(ctx: Context, flags: BackupFlags): Promise<void>
     // A scheduled run logs its error, then checks for updates. Closing the log copy puts the original formatter back
     // with the block state, so the error line still knows whether to close a block.
     try {
-      if (runID) await rememberFinish(runID, !error, ctx.hooks.clock());
+      if (runID) await rememberFinish(runID, !error, ctx.hooks.clock(), error ? errorMessage(error) : undefined);
       if (flags.scheduled) {
         if (log && error) log.add(strip(ctx.fmt.errorLine(error, ctx.fmt.blockOpen)) + '\n\n');
         await autoUpdate(ctx);
@@ -175,6 +182,10 @@ async function spotCheck(
   const fmt = ctx.fmt;
   const last = engine.lastVerify();
   if (last && unchanged && !engine.verifyDue()) {
+    if (last.known) {
+      earlierProblems(block, last);
+      return;
+    }
     block.row('verified', fmt.good('ok ') + `${ago(last.time)}, ${last.checked} objects checked`);
     return;
   }
@@ -190,12 +201,36 @@ async function spotCheck(
     block.row('verified', fmt.good('ok') + fmt.dim(`, ${result.checked} random objects re-downloaded and checked`));
     return;
   }
+
+  // This backup did its job when an earlier check already reported every failure. Failing each one from then on would
+  // hide new problems, so it warns instead.
+  if (result.known) {
+    earlierProblems(block, result);
+    return;
+  }
   block.failRow(
     'verified',
     fmt.error('failed') + `, ${result.failures.length} of ${result.checked} checks didn't pass:`,
   );
   result.failures.forEach(failure => block.row('', '  ' + printable(failure)));
   throw new Error('verification failed, see `frost status`');
+}
+
+// How `backup` and `status` word problems that earlier checks found and nothing has repaired.
+export const earlierText = (n: number) => (n === 1 ? '1 earlier problem remains' : `${n} earlier problems remain`);
+export const earlierHint =
+  'Snapshots that need this data restore without it. If the files are on this computer again, `frost backup` repairs it.';
+
+// Warns about them after a backup, which did its own job.
+function earlierProblems(block: Block, result: VerifyResult): void {
+  const failures = result.failures ?? [];
+  block.warnRow(
+    'verified',
+    block.fmt.caution(earlierText(failures.length) + ':') +
+      failures.map(failure => '\n  ' + printable(failure)).join('') +
+      '\n' +
+      block.fmt.dim(earlierHint),
+  );
 }
 
 // Opening the backups
@@ -477,10 +512,10 @@ export function printBackup(block: Block, res: BackupResult): void {
   if (res.compared && !res.unchanged && !changesNone(res.changes)) block.row('changes', changesText(res.changes));
   block.row('files', humanCount(snap.stats.files) + ' (' + humanBytes(snap.stats.bytes) + ')');
 
-  // An unchanged backup that still uploaded something was replacing chunks storage had lost.
+  // An unchanged backup that still uploaded something was replacing chunks storage had lost or damaged.
   const uploaded = `${humanBytes(snap.stats.new_bytes)} in ${humanCount(snap.stats.new_chunks)} chunks ${fmt.dim('(' + humanBytes(snap.stats.uploaded_bytes) + ' uploaded after compression)')}`;
   if (res.unchanged && snap.stats.new_chunks > 0 && !snap.stats.kept)
-    block.row('new data', uploaded + '\n' + fmt.dim('Uploaded again because storage was missing them.'));
+    block.row('new data', uploaded + '\n' + fmt.dim('Uploaded again because storage had lost or damaged them.'));
   else if (snap.stats.new_chunks > 0) block.row('new data', uploaded);
   else if (!res.unchanged) block.row('new data', 'none');
 

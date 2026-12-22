@@ -7,7 +7,7 @@ import test from 'node:test';
 import { Key } from '../../src/core/crypto.js';
 import { Repo, chunkKey, errWrongKey } from '../../src/core/repo.js';
 import { emptyStats, type Snapshot, type Tree } from '../../src/core/snapshot.js';
-import { errNotFound, type Backend } from '../../src/core/storage.js';
+import { errExists, errNotFound, type Backend } from '../../src/core/storage.js';
 import { Memory, random } from '../support.js';
 
 const fixture = JSON.parse(
@@ -147,6 +147,24 @@ test('fetch preserves order, bounded concurrency and nearby dedupe', async () =>
   );
   assert.equal(calls, 1);
   assert.equal(active, 0);
+});
+
+// The storage saved the object but its reply was lost, so the client's retry finds the key taken.
+test("a create whose reply was lost counts as done, but another machine's object still wins", async () => {
+  const memory = new Memory();
+  const key = Key.new();
+  const repo = await Repo.init(memory, key);
+  const putNew = memory.putNew.bind(memory);
+  memory.putNew = async (object, data) => {
+    await putNew(object, data);
+    throw errExists;
+  };
+  await repo.putJSON('snapshots/mine', { mine: true });
+  assert.deepEqual(await repo.getJSON('snapshots/mine'), { mine: true });
+
+  memory.putNew = putNew;
+  await assert.rejects(repo.putJSON('snapshots/mine', { mine: true }), error => error === errExists);
+  key.destroy();
 });
 
 test('failed tree uploads never commit snapshot metadata', async () => {
