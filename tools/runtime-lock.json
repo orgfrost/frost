@@ -1,39 +1,39 @@
 {
-  "version": "v26.10.0",
-  "source": "https://nodejs.org/download/release/v26.10.0/SHASUMS256.txt",
-  "license": "https://raw.githubusercontent.com/nodejs/node/v26.10.0/LICENSE",
+  "version": "v26.15.1",
+  "source": "https://nodejs.org/download/release/v26.15.1/SHASUMS256.txt",
+  "license": "https://raw.githubusercontent.com/nodejs/node/v26.15.1/LICENSE",
   "artifacts": {
     "windows/amd64": {
       "file": "win-x64/node.exe",
-      "sha256": "cea6ac365f9bb9586dafd2084d996e092e7d3e7d07ab52d1f76bf53d1fca9bc4",
-      "nodeSha256": "cea6ac365f9bb9586dafd2084d996e092e7d3e7d07ab52d1f76bf53d1fca9bc4"
+      "sha256": "b1ace379282a421fdd144e7b4b6870bec23daba268f8919e3405b307d7c5500e",
+      "nodeSha256": "b1ace379282a421fdd144e7b4b6870bec23daba268f8919e3405b307d7c5500e"
     },
     "windows/arm64": {
       "file": "win-arm64/node.exe",
-      "sha256": "63f374ed30ab433fece49304f1a20a1a96137058dd0b10d69169c104dd15b997",
-      "nodeSha256": "63f374ed30ab433fece49304f1a20a1a96137058dd0b10d69169c104dd15b997"
+      "sha256": "149eaec8839d431e279706dd85edb1d3405571a1f70b40cea217ee6500929ba4",
+      "nodeSha256": "149eaec8839d431e279706dd85edb1d3405571a1f70b40cea217ee6500929ba4"
     },
     "darwin/amd64": {
-      "file": "node-v26.10.0-darwin-x64.tar.gz",
-      "sha256": "ebbe9ab9b58ad6bb54390d6e2c862c1afa7d4475fb7e8ae8146acde211bf70df",
-      "nodeSha256": "083775c8c778a1ab7aee1c9971ba2dac29032b5f60da9db9a2b8e9d050544c31"
+      "file": "node-v26.15.1-darwin-x64.tar.gz",
+      "sha256": "e03baed9ebdf74d98987bff133984d3546458ace517fe6669c6e995ff0c61a32",
+      "nodeSha256": "e1c662e6fbcaa462bebf5aad30346e71c77ee18fb4b82cce2acdef5613985bda"
     },
     "darwin/arm64": {
-      "file": "node-v26.10.0-darwin-arm64.tar.gz",
-      "sha256": "751fdf7439f115d87ee2a8f3f18c065b6151852068e3e666ac60ac2996f75ac9",
-      "nodeSha256": "56d28b39a8048f0cd1af7ad7e09f6cbe1c04439b6dfeb6c8d9090c082af60861"
+      "file": "node-v26.15.1-darwin-arm64.tar.gz",
+      "sha256": "61736b6519adcc3142aba5a7cffe0763cd750f96b58a27ea4c95f109d9fe6515",
+      "nodeSha256": "7bc30ef77e903a8c55b5a37593066215598f18069d0f054d4b90db5011749470"
     },
     "linux/amd64": {
-      "file": "node-v26.10.0-linux-x64.tar.gz",
-      "sha256": "cb5c9ce9c80d7b8821e3a258543c71b939138cf17c74d5cc44bbe85d6dbc5ad8",
-      "nodeSha256": "ab9c8eecf9f82d6693cdc3accced17034065c8d96213b0aa76a7e803d20ae1da"
+      "file": "node-v26.15.1-linux-x64.tar.gz",
+      "sha256": "1866b4e5a0116e006cdffd40c32980429760613406df18fa5e8900efd0a662cd",
+      "nodeSha256": "6ed25b3b5f44fc7cc4802bd4e71535b0a55a0b693f4d60c7f134b0ee06042a33"
     },
     "linux/arm64": {
-      "file": "node-v26.10.0-linux-arm64.tar.gz",
-      "sha256": "423a41bff8e2a2fa15e702fefe2919ef95823b2378744daccb8439302534b44f",
-      "nodeSha256": "71b004f18a82f3ea8f26109798564a12e5e4c7989a4c35b93851830b5815dd03"
+      "file": "node-v26.15.1-linux-arm64.tar.gz",
+      "sha256": "445cbe20f8dd106dabd470c81bcb0f7758684dac81dc2b68dffcb8af6de927b5",
+      "nodeSha256": "62ef2e996f2243b00e542354359321a1fad6325906847ae49f6df1db3c2b5f5b"
     }
   },
-  "licenseSha256": "6b85ee1983d01fa2cdcdd5d1a3053c6221fae41d6a54e43b416bf35969fc4128",
+  "licenseSha256": "1566d3e45ef9276ddbf693d9eb7e4fa60d25261c13f9feebb800158294d88cc8",
   "channel": "current"
 }

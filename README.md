@@ -72,7 +72,7 @@ Contributions are welcome. Small fixes can go straight to a pull request and any
 
 ## Running locally
 
-Use Node.js 26.10.0, the runtime pinned in `tools/runtime-lock.json`. The native filesystem bindings require Node's built-in native-call API. Tests run in private temporary folders against loopback storage servers, with fake desktop and scheduler commands.
+Use Node.js 26.15.1, the runtime pinned in `tools/runtime-lock.json`. The native filesystem bindings require Node's built-in native-call API. Tests run in private temporary folders against loopback storage servers, with fake desktop and scheduler commands.
 
 ```sh
 npm ci --ignore-scripts
