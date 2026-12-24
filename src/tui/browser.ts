@@ -6,7 +6,7 @@ import path from 'node:path';
 import { cacheDir } from '../core/config.js';
 import { asError } from '../core/errors.js';
 import { isDefaultPermafrost, permafrostAccountPage } from '../core/permafrost.js';
-import { shorten, shortOf, diff } from '../core/snapshot.js';
+import { shorten, shortOf, diff, sameHost } from '../core/snapshot.js';
 import { ago, localTime } from '../core/time.js';
 import { besideFolder, newRestoreFolder, canOverwrite, RestoreError } from '../engine/restore.js';
 import * as desktop from '../platform/desktop.js';
@@ -509,20 +509,22 @@ export class BrowserModel {
         this.flash = 'Marked ' + this.shortID(id) + '. Move to another snapshot and press [d] to compare.';
       }
     } else if (k === 'd' && n) {
-      // Compares with the marked snapshot, or with the snapshot taken just before it.
+      // Compares with the marked snapshot, or with the one the same computer took just before it. Another computer's
+      // files would all show as changes.
       const cur = this.snaps[this.snapCur];
       let from: Snapshot | undefined;
       if (this.marked && this.marked !== cur.id) from = this.snaps.find(s => s.id === this.marked);
-      else if (this.snapCur + 1 < n) from = this.snaps[this.snapCur + 1];
-      else {
-        this.flash = 'This is the oldest snapshot; there are no earlier entries to compare against.';
+      else from = this.snaps.slice(this.snapCur + 1).find(s => sameHost(s.host, cur.host));
+      if (!from) {
+        this.flash =
+          this.snapCur + 1 < n
+            ? `This is the oldest snapshot from ${printable(cur.host)}. Press [m] to mark another one to compare.`
+            : 'This is the oldest snapshot; there are no earlier entries to compare against.';
         return;
       }
-      if (from) {
-        this.loading = 'Comparing snapshots';
-        this.onChange?.();
-        await this.loadDiff(from, cur);
-      }
+      this.loading = 'Comparing snapshots';
+      this.onChange?.();
+      await this.loadDiff(from, cur);
     }
 
     // Moving down or to the end of an empty list leaves the cursor at -1.
@@ -587,6 +589,8 @@ export class BrowserModel {
         if (!work) return;
         try {
           const rs = await RestoreState.create(this.snap!, this.shortID(this.snap!.id), paths, t, this.deps);
+          const own = this.st.own;
+          if (own && !own.some(name => sameHost(name, rs.snap!.host))) rs.foreign = rs.snap!.host;
           if (this.prepared(work)) {
             this.rs = rs;
             this.screen = 'restore';

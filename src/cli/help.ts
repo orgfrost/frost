@@ -34,6 +34,7 @@ const local = [
       ['    --to <dir>', 'restore files to a new folder within the specified directory'],
       ['    --overwrite', 'restore and overwrite original files (asks first)'],
       ['-y, --yes', "don't ask before overwriting"],
+      ['    --computer <name>', "use another computer's snapshots for latest and times"],
     ],
   ],
   [

@@ -23,6 +23,7 @@ export async function runBrowser(ctx: Context): Promise<void> {
   const repo = app.engine.repo;
   const state = {
     known: manifest.snapshots(),
+    own: app.engine.ownHosts(ctx.hooks.hostname()),
     last: app.engine.lastBackup(),
     hasLast: !!app.engine.lastBackup(),
     verify: app.engine.lastVerify(),

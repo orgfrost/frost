@@ -15,6 +15,7 @@ import { Format } from '../../src/cli/format.js';
 import { rootHelp } from '../../src/cli/help.js';
 import { phraseGrid } from '../../src/cli/key.js';
 import { printSnapshots } from '../../src/cli/status.js';
+import { width } from '../../src/ui/text.js';
 
 // Describes one recorded layout. The name picks a scenario in the last test, and `profile` picks the colour profile.
 interface Reference {
@@ -274,3 +275,29 @@ test(
     }
   },
 );
+
+test('the snapshot list names computers only when there are several, and fits the terminal', () => {
+  const snap = (host: string, i: number): Snapshot => ({
+    id: 'maple-absurd-3f1c' + i.toString(16).padStart(7, '0'),
+    time: new Date(Date.UTC(2026, 11, 24, 12 - i)).toISOString(),
+    host,
+    paths: ['/data'],
+    stats: { ...emptyStats(), files: 1234567, bytes: 123456789, new_bytes: 1250 },
+  });
+  const render = (hosts: string[], columns: number) => {
+    let out = '';
+    const snaps = hosts.map(snap);
+    printSnapshots(new Format(s => void (out += s)).block(), snaps, shorten(snaps), false, columns);
+    return out;
+  };
+  assert.doesNotMatch(render(['desk', 'DESK'], 120), /computer/);
+  const long = 'a-very-long-computer-name.example.internal';
+  assert.match(render(['desk', long], 200), new RegExp(`new +computer\n[^]*desk\n[^]*${long}\n`));
+
+  // A narrow terminal drops the `new` column and shortens names instead of wrapping.
+  const narrow = render(['desk', long, 'wide-名前名前名前名前名前'], 80);
+  assert.match(narrow, /size +computer\n[^]*desk\n[^]*a-very.*\.\.\.\n/);
+  assert.doesNotMatch(narrow, / new/);
+  for (const row of narrow.split('\n')) assert.ok(width(row) <= 80, row);
+  assert.doesNotMatch(render(['desk', 'bad\x1b[2Jname'], 0), /\x1b\[2J/);
+});

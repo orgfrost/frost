@@ -311,6 +311,51 @@ test('diff overlaps tree reads and puts the older snapshot first', async () => {
 
 // The restore dialog
 
+test("comparing skips other computers' snapshots, and overwriting from one says so", async () => {
+  const from = (id: string, hour: number, host: string) => ({
+    ...snapshot(id, `2026-09-30T${hour}:00:00Z`),
+    host,
+  });
+  const snaps = [
+    from('desk-new-0000000003', 13, 'desk'),
+    from('laptop-new-0000000002', 12, 'laptop'),
+    from('desk-old-0000000001', 11, 'Desk'),
+  ];
+  const loaded: string[] = [];
+  const m = browser({
+    snapshots: async () => snaps,
+    loadTree: async id => {
+      loaded.push(id);
+      return tree;
+    },
+  });
+  m.st.own = ['desk'];
+  await m.init();
+  m.screen = 'snapshots';
+  await m.onKey('d');
+  assert.deepEqual(loaded.sort(), ['desk-new-0000000003', 'desk-old-0000000001']);
+
+  // The laptop has only one, so there's nothing to compare it with, though older ones follow.
+  m.screen = 'snapshots';
+  m.snapCur = 1;
+  await m.onKey('d');
+  assert.equal(m.screen, 'snapshots');
+  assert.match(m.flash, /oldest snapshot from laptop/);
+
+  for (const [at, warned] of [
+    [1, true],
+    [2, false],
+  ] as const) {
+    m.screen = 'snapshots';
+    m.snapCur = at;
+    await m.onKey('enter');
+    await m.onKey('r');
+    await m.onKey('3');
+    assert.equal(/This snapshot is from laptop, not this computer\./.test(strip(m.view())), warned);
+    await m.onKey('esc');
+  }
+});
+
 test('restore requires y for overwrite and preserves partial results on failure', async () => {
   let restores = 0;
   let opened = 0;

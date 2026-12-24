@@ -3,6 +3,7 @@
 
 import { spawn } from 'node:child_process';
 import { readFile, mkdir } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { sleep } from '../core/abort.js';
@@ -16,7 +17,7 @@ import { sshProgram } from '../core/sftp.js';
 import type { Snapshot } from '../core/snapshot.js';
 import { ensureKey, installArgs } from '../core/sshkey.js';
 import { MissingRootError, type Backend } from '../core/storage.js';
-import { Engine } from '../engine/index.js';
+import { Engine, ownHosts } from '../engine/index.js';
 import { enableANSI, type ConsoleState } from '../platform/console.js';
 import * as desktop from '../platform/desktop.js';
 import * as schedule from '../platform/schedule.js';
@@ -62,6 +63,7 @@ export interface Hooks {
   wait: (ms: number, signal?: AbortSignal) => Promise<void>;
   newKey: () => Key;
   pickWords: () => [number, number];
+  hostname: () => string;
   openEditor: (command: string[], file: string) => Promise<void>;
   openBrowser: (url: string) => Promise<void>;
   reveal: (file: string) => Promise<void>;
@@ -134,6 +136,8 @@ function defaultHooks(): Hooks {
       while (a === b) b = Math.floor(Math.random() * 24);
       return [Math.min(a, b), Math.max(a, b)];
     },
+
+    hostname: () => os.hostname(),
 
     // Runs the editor without a shell, so nothing in the command or file name gets interpreted.
     openEditor: async (editor, file) => {
@@ -311,19 +315,20 @@ export class Context {
     return Manifest.open(path.join(config.cacheDir(), 'manifest-' + repo.info.id + '.jsonl'), wait, this.signal);
   }
 
-  // Returns the snapshot headers in the cache, or none when a backup is using it or it can't be read. They only save
-  // downloads, so a restore never waits for the cache or keeps it from a backup.
-  async cachedSnapshots(repo: Repo): Promise<Map<string, Snapshot>> {
+  // Returns the snapshot headers in the cache and this computer's names, or no headers when a backup is using the cache
+  // or it can't be read. The headers only save downloads, so a restore never waits for the cache or keeps it from a
+  // backup.
+  async cached(repo: Repo): Promise<{ snapshots: Map<string, Snapshot>; own: string[] }> {
     try {
       const manifest = await this.openManifest(repo, 0);
       try {
-        return manifest.snapshots();
+        return { snapshots: manifest.snapshots(), own: ownHosts(manifest, this.hooks.hostname()) };
       } finally {
         await manifest.close();
       }
     } catch {
       this.signal?.throwIfAborted();
-      return new Map();
+      return { snapshots: new Map(), own: [this.hooks.hostname()] };
     }
   }
 

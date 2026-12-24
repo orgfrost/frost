@@ -156,13 +156,27 @@ Snapshot identifiers use two BIP39 words and a four-character suffix (for exampl
 
 | Input format | Target snapshot |
 |---|---|
-| `latest` | Newest snapshot |
+| `latest` | This computer's newest snapshot |
 | `maple-absurd-3f1c` | Specific snapshot ID or unambiguous prefix |
 | `3 days ago`, `12h`, `2w` | Newest snapshot prior to that relative time |
 | `yesterday`, `today` | Newest snapshot recorded by the end of that day |
 | `2026-09-20`, `2026-09-20 14:30` | Newest snapshot recorded at or before that timestamp |
 
 Passing paths limits the restore to those specific files or directories.
+
+### Several computers
+
+Computers that share storage and a recovery phrase share one list of snapshots. `latest` and times select this computer's snapshots, and an ID selects any computer's.
+
+| Situation | Selected snapshot |
+|---|---|
+| `--computer <name>` | Only that computer's, for IDs too. A name without its domain works when it matches one computer |
+| This computer has no snapshots and one other computer does | The other computer's |
+| This computer has no snapshots and several others do | None. The error lists their names |
+
+Computers are told apart by hostname, ignoring case. After a rename, a computer still recognizes the last snapshot it saved, and others with the same old name, until it saves one under the new name. Computers with the same hostname count as one, which is usual for Windows and WSL on the same PC.
+
+The restore output names the computer when the storage holds several, and `--overwrite` warns when the snapshot isn't from this one.
 
 ### Destination modes
 
@@ -199,6 +213,8 @@ Displays repository configuration, key fingerprints, storage use, scheduler stat
 | `--verify` | Checks a sample of chunks now and compares the chunk list with storage |
 | `-a`, `--all` | Lists all snapshots in storage |
 
+When several computers share the storage, a `computer` column names the one that took each snapshot, and the `protected` row counts only this computer's. Narrow terminals leave out the `new` column to make room.
+
 ## `frost browse`
 
 Opens the interactive terminal snapshot browser.
@@ -206,7 +222,7 @@ Opens the interactive terminal snapshot browser.
 | Screen | Keys |
 |---|---|
 | Home | `[enter]` Browse, `[r]` Refresh |
-| Snapshots | `[enter]` Open snapshot, `[d]` Diff with previous, `[m]` Mark snapshot, `[d]` Diff against marked |
+| Snapshots | `[enter]` Open snapshot, `[d]` Diff with the same computer's previous snapshot, `[m]` Mark snapshot, `[d]` Diff against marked |
 | Files | `[enter]` Open folder, `[←]` Parent folder, `[space]` Toggle selection, `[a]` Select/unselect all, `[c]` Clear selection, `[r]` Restore |
 | Restore | `[1]` `[2]` `[3]` Select destination mode, `[enter]` Confirm restore, `[y]` Confirm overwrite, `[esc]` Cancel |
 | Global | `[h]` Help, `[s]` Settings, `[v]` Toggle fingerprint, `[esc]` Back, `[q]` Quit |

@@ -3,12 +3,13 @@
 
 import type { Manifest } from '../core/manifest.js';
 import type { Repo } from '../core/repo.js';
-import { backup } from './backup.js';
+import { backup, ownHosts } from './backup.js';
 import { restore } from './restore.js';
 import type { BackupOptions, LastRun, RestoreOptions, VerifyResult } from './types.js';
 import { refreshSnapshots, verify } from './verify.js';
 export * from './types.js';
 export * from './restore.js';
+export { ownHosts } from './backup.js';
 export { goneText, unreadableText } from './verify.js';
 
 export class Engine {
@@ -43,6 +44,11 @@ export class Engine {
 
   lastBackup(): LastRun | undefined {
     return this.manifest?.getMeta<LastRun>('last_backup');
+  }
+
+  // Lists the names this computer's snapshots go by.
+  ownHosts(hostname: string): string[] {
+    return this.manifest ? ownHosts(this.manifest, hostname) : [hostname];
   }
 
   lastVerify(): VerifyResult | undefined {

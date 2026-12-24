@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { readFileSync, renameSync, symlinkSync } from 'node:fs';
-import { readFile, writeFile, readdir, mkdir, rm, mkdtemp, chmod } from 'node:fs/promises';
+import { readFile, writeFile, readdir, mkdir, rm, mkdtemp, chmod, cp } from 'node:fs/promises';
 import { createServer, type AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -1687,6 +1687,70 @@ test('lasting damage warns without failing backups, status or restores of everyt
   assert.match(await f.must(['restore', 'latest', '--to', to]), /▲  left out     1 snapshot can't be read/);
   const chosen = await f.invoke(['restore', first.id, '--to', to]);
   assert.match(chosen.stderr, /can't be read.*Choose another snapshot from `frost status --all`/);
+});
+
+test('two computers sharing storage restore and count their own snapshots', async t => {
+  const f = await fixture(t);
+  let host = 'desk';
+  f.hooks.hostname = () => host;
+  await f.must(['init'], f.answers);
+
+  // Each computer has its own settings and cache. Both back up the same path, holding different files.
+  const laptop = { conf: path.join(f.root, 'laptop-config'), cache: path.join(f.root, 'laptop-cache') };
+  await cp(process.env.FROST_CONFIG_DIR!, laptop.conf, { recursive: true });
+  const desk = { conf: process.env.FROST_CONFIG_DIR!, cache: f.cache };
+  const file = path.join(f.src, 'which.txt');
+  const use = (name: string, at: { conf: string; cache: string }) => {
+    host = name;
+    process.env.FROST_CONFIG_DIR = at.conf;
+    process.env.FROST_CACHE_DIR = at.cache;
+  };
+  await writeFile(file, 'desk files');
+  await f.must(['backup']);
+
+  // With one computer, nothing mentions computers.
+  assert.doesNotMatch(await f.must(['status']), /computer/);
+
+  // A new computer restores from the only other one, and sees whose files they are.
+  use('laptop.lan', laptop);
+  const to = path.join(f.root, 'to');
+  await mkdir(to);
+  assert.match(await f.must(['restore', 'latest', '--to', to]), /│  computer     desk\n/);
+  await writeFile(file, 'laptop files, newer');
+  await f.must(['backup']);
+
+  // On the desk, latest is still the desk's, even over the originals.
+  use('desk', desk);
+  assert.match(await f.must(['restore', 'latest', '--overwrite', '--yes']), /│  computer     desk\n/);
+  assert.equal(await readFile(file, 'utf8'), 'desk files');
+  const status = await f.must(['status']);
+  assert.match(status, /│  protected    \d+ files?, .*, in 1 snapshot from this computer\n/);
+  assert.match(status, /│  snapshot +taken +files +size +new +computer\n│  .* laptop\.lan\n│  .* desk\n/);
+
+  // The laptop's are there for the asking, with a warning before they replace anything.
+  const over = await f.must(['restore', 'latest', '--computer', 'laptop', '--overwrite', '--yes']);
+  assert.match(over, /▲  computer     laptop\.lan \(not this computer\)\n/);
+  assert.equal(await readFile(file, 'utf8'), 'laptop files, newer');
+  assert.match((await f.invoke(['restore', '--computer', 'laptop'])).stderr, /snapshot/);
+
+  // A renamed computer keeps its snapshots before and after its next backup.
+  host = 'studio';
+  assert.match(await f.must(['restore', 'latest', '--to', to]), /│  computer     desk\n/);
+  assert.match(await f.must(['status']), /in 1 snapshot from this computer/);
+  await writeFile(file, 'studio files');
+  await f.must(['backup']);
+  assert.match(await f.must(['restore', 'latest', '--to', to]), /│  computer     studio\n/);
+
+  // A third computer has several to choose from, so it must say which.
+  use('new', { conf: laptop.conf, cache: path.join(f.root, 'new-cache') });
+  const unclear = await f.invoke(['restore', 'latest', '--overwrite', '--yes']);
+  assert.equal(unclear.code, 1);
+  assert.match(
+    unclear.stderr,
+    /this computer has no snapshots yet\. Add --computer <name>.*: desk, laptop\.lan, studio/,
+  );
+  assert.equal(await readFile(file, 'utf8'), 'studio files');
+  assert.match(await f.must(['status']), /│  protected    no snapshots from this computer yet\n/);
 });
 
 test('status shows a scheduled run that failed before it reached the backups', async t => {

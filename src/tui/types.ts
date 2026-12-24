@@ -51,6 +51,8 @@ export interface VerifyResult {
 // `known` doubles as a snapshot cache, so the repository only fetches snapshots it hasn't seen.
 export interface State {
   known?: Map<string, Snapshot> | Record<string, Snapshot>;
+  // Lists the names this computer's snapshots go by. Without it, no snapshot is called another computer's.
+  own?: string[];
   last?: LastRun;
   hasLast?: boolean;
   verify?: VerifyResult;

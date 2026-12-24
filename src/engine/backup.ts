@@ -28,7 +28,7 @@ import { chunksFromReader, newTable, split, minSize, maxSize, type Table } from 
 import { errorCode, errorMessage } from '../core/errors.js';
 import type { FileEntry as KnownFile, Manifest } from '../core/manifest.js';
 import { SaveSnapshotError } from '../core/repo.js';
-import { newID, compare, timeValue } from '../core/snapshot.js';
+import { newID, compare, sameHost, timeValue } from '../core/snapshot.js';
 import { location } from '../core/storage.js';
 import { refuseDatalessReads } from '../platform/dataless.js';
 import { listDigest, countChanges } from './changes.js';
@@ -55,6 +55,14 @@ export interface ChunkSync {
   where: string;
   needed?: boolean;
   bad?: string[];
+}
+
+// Names the computer Frost is running on, as its snapshots do. A renamed computer also answers to the name on the last
+// snapshot it saved, so its backups stay its own until the next one is saved under the new name.
+export function ownHosts(manifest: Manifest, hostname: string): string[] {
+  const id = manifest.getMeta<LastSaved>('last_saved')?.id ?? manifest.getMeta<LastRun>('last_backup')?.snapshot_id;
+  const saved = id ? manifest.snapshots().get(id)?.host : undefined;
+  return saved && !sameHost(saved, hostname) ? [hostname, saved] : [hostname];
 }
 
 // Records what the manifest remembers about the last saved snapshot, so the next backup can tell whether anything

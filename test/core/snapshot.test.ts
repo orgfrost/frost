@@ -69,6 +69,53 @@ test('selectors preserve exact-ID precedence, input order and timestamp precisio
 });
 
 // A bare date means the end of that day in local time. Years below 100 must not be read as 19xx.
+test("latest and times mean this computer's snapshots, and IDs mean anyone's", () => {
+  const now = new Date('2026-10-04T12:00:00Z');
+  const from = (host: string, id: string, time: string) => ({ ...header(id, time), host });
+  const desk = from('Desk', 'desk-new', '2026-10-03T12:00:00Z');
+  const deskOld = from('desk', 'desk-old', '2026-10-01T12:00:00Z');
+  const lap = from('laptop.lan', 'lap-new', '2026-10-04T11:00:00Z');
+  const lapOld = from('laptop.lan', 'lap-old', '2026-09-20T12:00:00Z');
+  const all = [lap, desk, deskOld, lapOld];
+  const pick = (selector: string, own: string[], computer?: string) => resolve(all, selector, now, { own, computer });
+
+  // Host names ignore case, and an ID reaches another computer's snapshot.
+  for (const selector of ['latest', '']) assert.equal(pick(selector, ['DESK']), desk);
+  assert.equal(pick('2 days ago', ['desk']), deskOld);
+  assert.equal(pick('today', ['desk']), desk);
+  assert.equal(pick('lap-new', ['desk']), lap);
+  assert.equal(pick('lap-n', ['desk']), lap);
+
+  // Asking for a computer limits everything to it, IDs included.
+  for (const name of ['laptop.lan', 'LAPTOP']) assert.equal(pick('latest', ['desk'], name), lap);
+  assert.equal(pick('10 days ago', ['desk'], 'laptop'), lapOld);
+  assert.throws(() => pick('desk-new', ['desk'], 'laptop'), /cannot parse/);
+  assert.throws(
+    () => pick('latest', ['desk'], 'phone'),
+    /no snapshots from a computer named "phone".*: Desk, laptop\.lan/,
+  );
+
+  // Nothing old enough here names the others rather than using one of theirs.
+  assert.throws(() => pick('10 days ago', ['desk']), /That's for this computer\. Add --computer <name>.*: laptop\.lan/);
+
+  // A renamed computer answers to both names.
+  assert.equal(pick('latest', ['laptop.home', 'laptop.lan']), lap);
+
+  // A new computer uses the only other one's snapshots, and has to choose between several.
+  assert.equal(resolve([lap, lapOld], 'latest', now, { own: ['new'] }), lap);
+  assert.equal(resolve([lap, lapOld], '10 days ago', now, { own: ['new'] }), lapOld);
+  assert.throws(
+    () => pick('latest', ['new']),
+    /this computer has no snapshots yet\. Add --computer.*: Desk, laptop\.lan/,
+  );
+  assert.throws(() => pick('nonsense', ['new']), /cannot parse/);
+
+  // A short name that fits two computers doesn't choose one.
+  const web = [from('web.a', 'web-a', '2026-10-01T00:00:00Z'), from('web.b', 'web-b', '2026-10-02T00:00:00Z')];
+  assert.throws(() => resolve(web, 'latest', now, { computer: 'web' }), /matches 2 computers.*: web\.a, web\.b/);
+  assert.equal(resolve(web, 'latest', now, { computer: 'web.a' }), web[0]);
+});
+
 test('absolute calendar selectors keep four-digit years and Gregorian leap validation', () => {
   const now = new Date('2026-10-05T12:00:00Z');
   for (const [value, year, month, day] of [

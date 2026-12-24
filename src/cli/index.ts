@@ -38,7 +38,7 @@ const defs: Record<string, Record<string, 'bool' | 'value' | 'array'>> = {
     scheduled: 'bool',
     'log-file': 'value',
   },
-  restore: { beside: 'bool', to: 'value', overwrite: 'bool', yes: 'bool' },
+  restore: { beside: 'bool', to: 'value', overwrite: 'bool', yes: 'bool', computer: 'value' },
   status: { verify: 'bool', all: 'bool' },
   browse: {},
   config: { 'show-secrets': 'bool', 'after-backup': 'bool' },
@@ -194,6 +194,7 @@ export async function run(argv: string[], ctx = new Context()): Promise<void> {
         to: string(parsed, 'to'),
         overwrite: bool(parsed, 'overwrite'),
         yes: bool(parsed, 'yes'),
+        computer: string(parsed, 'computer'),
       });
     case 'status':
       return runStatus(ctx, bool(parsed, 'verify'), bool(parsed, 'all'));

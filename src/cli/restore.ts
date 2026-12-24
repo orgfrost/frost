@@ -5,7 +5,7 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import * as config from '../core/config.js';
 import { errorMessage } from '../core/errors.js';
-import { resolve, restoreBase, shorten, shortOf } from '../core/snapshot.js';
+import { computers, resolve, restoreBase, sameHost, shorten, shortOf } from '../core/snapshot.js';
 import { ago, localTime } from '../core/time.js';
 import { slash } from '../engine/exclude.js';
 import {
@@ -28,6 +28,7 @@ interface RestoreFlags {
   to: string;
   overwrite: boolean;
   yes: boolean;
+  computer?: string;
   configDir?: string;
   cacheDir?: string;
 }
@@ -54,6 +55,7 @@ export function rerunCommand(
 
 export async function runRestore(ctx: Context, args: string[], flags: RestoreFlags): Promise<void> {
   if (!args.length) {
+    if (flags.computer) throw new Error('say which snapshot too, e.g., `frost restore latest --computer <name>`');
     if (!ctx.inputTTY) throw new Error('specify the target snapshot to restore, e.g., `frost restore latest`');
     if (ctx.hooks.browser) return ctx.hooks.browser(ctx);
     const { runBrowser } = await import('./tui.js');
@@ -75,14 +77,16 @@ export async function runRestore(ctx: Context, args: string[], flags: RestoreFla
   // Paths are made slash-separated to match the snapshot's. Without any, a new folder is laid out from the snapshot's
   // own folders, and `--overwrite` restores everything in place.
   const unreadable: string[] = [];
-  const snaps = await repo.snapshots(await ctx.cachedSnapshots(repo), ctx.signal, id => unreadable.push(id));
+  const { snapshots: cached, own } = await ctx.cached(repo);
+  const snaps = await repo.snapshots(cached, ctx.signal, id => unreadable.push(id));
   const wanted = args[0].trim().toLowerCase();
   if (unreadable.length && (!snaps.length || (wanted && unreadable.some(id => id.startsWith(wanted)))))
     throw new Error(
       unreadableText(unreadable) +
         (snaps.length ? '. Choose another snapshot from `frost status --all`' : '. No other snapshots are left'),
     );
-  const snap = resolve(snaps, args[0]);
+  const snap = resolve(snaps, args[0], new Date(), { own, computer: flags.computer });
+  const foreign = !own.some(name => sameHost(name, snap.host));
   const rerunInclude = args.slice(1).map(p => slash(path.resolve(config.expand(p))));
   const rerun = rerunCommand(snap.id, rerunInclude, {
     ...flags,
@@ -115,6 +119,10 @@ export async function runRestore(ctx: Context, args: string[], flags: RestoreFla
   prompt.open('restore ' + shortOf(shorten(snaps), snap.id), localTime(snap.time) + ' (' + ago(snap.time) + ')');
   prompt.gap();
   if (unreadable.length) prompt.warnRow('left out', ctx.fmt.caution(unreadableText(unreadable)));
+  // Names the computer whenever the snapshot could have come from more than one.
+  if (foreign && flags.overwrite)
+    prompt.warnRow('computer', printable(snap.host) + ' ' + ctx.fmt.caution('(not this computer)'));
+  else if (foreign || computers(snaps).length > 1) prompt.row('computer', printable(snap.host));
   prompt.row('paths', include.length ? include.map(printable).join('\n') : 'everything');
   if (target)
     prompt.row(

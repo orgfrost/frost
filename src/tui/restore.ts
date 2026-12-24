@@ -58,6 +58,8 @@ export class RestoreState {
   snap?: Snapshot;
   shown = '';
   paths: string[] = [];
+  // Holds the computer's name when another computer took the snapshot.
+  foreign = '';
   files = 0;
   bytes = 0;
 
@@ -306,6 +308,7 @@ export function restoreContent(m: BrowserModel): string {
     if (rs.dest === 2) {
       lines.push(fill(w));
       paragraph('caution', 'Existing files at original locations will be overwritten.');
+      if (rs.foreign) paragraph('caution', `This snapshot is from ${printable(rs.foreign)}, not this computer.`);
     }
   } else if (rs.phase === 'picking') {
     lines.push(line(style('bold', 'Choose a folder')), fill(w));

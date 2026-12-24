@@ -113,6 +113,7 @@ async function backUp(ctx: Context, app: App, flags: BackupFlags, asked?: Prompt
         paths: flags.paths.length ? flags.paths : cfg.paths.map(config.expand),
         exclude: [...cfg.exclude.map(config.expand), ...flags.exclude],
         dryRun: flags.dryRun,
+        host: ctx.hooks.hostname(),
         progress,
       },
       ctx.signal,

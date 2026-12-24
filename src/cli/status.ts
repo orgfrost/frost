@@ -3,11 +3,11 @@
 
 import * as config from '../core/config.js';
 import { errorMessage } from '../core/errors.js';
-import { newestFirst, shortOf, shorten, type Snapshot } from '../core/snapshot.js';
+import { computers, newestFirst, sameHost, shortOf, shorten, type Snapshot } from '../core/snapshot.js';
 import { ago, localTime } from '../core/time.js';
 import { goneText, unreadableText } from '../engine/index.js';
 import * as update from '../platform/update.js';
-import { humanBytes, printable } from '../ui/text.js';
+import { humanBytes, printable, truncate, width as cells } from '../ui/text.js';
 import { earlierHint, earlierText, missingList, readUsage, usageNotice } from './backup.js';
 import { Context } from './context.js';
 import { Block, humanCount, inTime, plural } from './format.js';
@@ -39,28 +39,38 @@ async function nextRun(ctx: Context, cfg: config.Config): Promise<[string, numbe
   return ['~' + (next === 'overdue' ? next : inTime(next.getTime(), now.getTime())) + how, 0];
 }
 
-// Prints the snapshot table and closes the block. It shows the latest 10 unless `all` is set.
-export function printSnapshots(block: Block, snaps: Snapshot[], short: Map<string, string>, all: boolean): void {
+// Prints the snapshot table and closes the block. It shows the latest 10 unless `all` is set. When several computers
+// share the storage, a last column names the computer. A terminal of `columns` cells too narrow for it gets tighter
+// columns without `new`, so rows don't wrap.
+export function printSnapshots(
+  block: Block,
+  snaps: Snapshot[],
+  short: Map<string, string>,
+  all: boolean,
+  columns = 0,
+): void {
   if (!snaps.length) {
     block.close('No snapshots yet. Run ' + block.fmt.bold('frost backup') + '.');
     return;
   }
   const shown = all ? snaps : snaps.slice(0, 10);
   const width = shown.reduce((w, s) => Math.max(w, shortOf(short, s.id).length), 'snapshot'.length);
-  const row = (id: string, taken: string, files: string, size: string, newer: string) =>
-    id.padEnd(width) +
-    '    ' +
-    taken.padEnd(16) +
-    '    ' +
-    files.padStart(8) +
-    '    ' +
-    size.padStart(9) +
-    '    ' +
-    newer.padStart(9);
+  const shared = computers(snaps).length > 1;
+  const widest = Math.max(...shown.map(s => cells(printable(s.host))), 'computer'.length);
+  const rail = 3;
+  const narrow = shared && columns > 0 && rail + width + 16 + 8 + 9 + 9 + widest + 5 * 4 > columns;
+  const gap = narrow ? '  ' : '    ';
+  const row = (id: string, taken: string, files: string, size: string, newer: string, computer: string) => {
+    const cols = [id.padEnd(width), taken.padEnd(16), files.padStart(8), size.padStart(9)];
+    if (!narrow) cols.push(newer.padStart(9));
+    if (!shared) return cols.join(gap);
+    const left = cols.join(gap) + gap;
+    return left + (narrow ? truncate(computer, Math.max(columns - rail - left.length, 'computer'.length)) : computer);
+  };
 
   block.section('snapshots');
   block.gap();
-  block.line(block.fmt.dim(row('snapshot', 'taken', 'files', 'size', 'new')));
+  block.line(block.fmt.dim(row('snapshot', 'taken', 'files', 'size', 'new', 'computer')));
   shown.forEach(s =>
     block.line(
       row(
@@ -69,6 +79,7 @@ export function printSnapshots(block: Block, snaps: Snapshot[], short: Map<strin
         humanCount(s.stats.files),
         humanBytes(s.stats.bytes),
         humanBytes(s.stats.new_bytes),
+        printable(s.host),
       ),
     ),
   );
@@ -202,11 +213,17 @@ export async function runStatus(ctx: Context, verify: boolean, all: boolean): Pr
     if (warn) block.warnRow('updates', fmt.caution(printable(updates)));
     else block.row('updates', printable(updates));
 
-    if (snaps.length)
+    // With several computers, this row covers only the one it's shown on.
+    const own = engine.ownHosts(ctx.hooks.hostname());
+    const shared = computers(snaps).length > 1;
+    const mine = shared ? snaps.filter(s => own.some(name => sameHost(name, s.host))) : snaps;
+    if (mine.length)
       block.row(
         'protected',
-        `${humanCount(snaps[0].stats.files)} files, ${humanBytes(snaps[0].stats.bytes)}, in ${plural(snaps.length, 'snapshot')}`,
+        `${humanCount(mine[0].stats.files)} files, ${humanBytes(mine[0].stats.bytes)}, in ${plural(mine.length, 'snapshot')}` +
+          (shared ? fmt.dim(' from this computer') : ''),
       );
+    else if (shared) block.row('protected', fmt.dim('no snapshots from this computer yet'));
 
     // Storage that reports its use gets a row, which leads with the storage's warning when it has one.
     const used = await readUsage(engine.repo.backend, ctx.signal);
@@ -242,7 +259,7 @@ export async function runStatus(ctx: Context, verify: boolean, all: boolean): Pr
       );
 
     block.gap();
-    printSnapshots(block, snaps, short, all);
+    printSnapshots(block, snaps, short, all, ctx.width);
     if (verifyFailed) throw new Error('verification failed');
   } finally {
     await app.close();

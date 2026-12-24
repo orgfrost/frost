@@ -267,13 +267,63 @@ export function parseTime(selector: string, now: Date): Date {
   );
 }
 
+// Computers are told apart by host name, which ignores case.
+export const sameHost = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+
+// Lists the computers that took these snapshots, each once, as first written.
+export function computers(snapshots: Iterable<Snapshot>): string[] {
+  const names = new Map<string, string>();
+  for (const s of snapshots) if (!names.has(s.host.toLowerCase())) names.set(s.host.toLowerCase(), s.host);
+  return [...names.values()].sort(compare);
+}
+
+// Says which computer's snapshots a selector means. `own` holds the names of the computer Frost is running on, and
+// `computer` is another one asked for by name.
+export interface Whose {
+  own?: string[];
+  computer?: string;
+}
+
+// Finds the computer someone asked for. A name without its domain works when only one computer matches it.
+function findComputer(snapshots: Snapshot[], wanted: string): string {
+  const names = computers(snapshots);
+  const label = (name: string) => name.split('.')[0];
+  const exact = names.find(name => sameHost(name, wanted));
+  if (exact !== undefined) return exact;
+  const short = names.filter(name => sameHost(label(name), wanted));
+  if (short.length === 1) return short[0];
+  throw new Error(
+    (short.length
+      ? `${JSON.stringify(wanted)} matches ${short.length} computers`
+      : `no snapshots from a computer named ${JSON.stringify(wanted)}`) +
+      `. The computers here are: ${(short.length ? short : names).join(', ')}`,
+  );
+}
+
 // Picks a snapshot by selector, trying in turn latest, an exact ID, a unique ID prefix and then the newest snapshot at
-// or before a time.
-export function resolve(snapshots: Snapshot[], selector = '', now = new Date()): Snapshot {
+// or before a time. An ID finds any computer's snapshot. Latest and times mean this computer's snapshots, because
+// another computer's newest files are rarely the ones wanted here. A computer without snapshots, like a new one, uses
+// the only other computer's and never guesses between several.
+export function resolve(snapshots: Snapshot[], selector = '', now = new Date(), whose: Whose = {}): Snapshot {
   if (!snapshots.length) throw new Error('no snapshots yet, run `frost backup` first');
   const value = selector.trim().toLowerCase();
   const newest = (items: Snapshot[]) => items.reduce((a, b) => (timeValue(b.time) > timeValue(a.time) ? b : a));
-  if (!value || value === 'latest') return newest(snapshots);
+  const { own, computer } = whose;
+  if (computer) {
+    const name = findComputer(snapshots, computer);
+    snapshots = snapshots.filter(s => sameHost(s.host, name));
+  }
+  const pool = () => {
+    if (computer || !own) return snapshots;
+    const mine = snapshots.filter(s => own.some(name => sameHost(name, s.host)));
+    if (mine.length) return mine;
+    const names = computers(snapshots);
+    if (names.length === 1) return snapshots;
+    throw new Error(
+      `this computer has no snapshots yet. Add --computer <name> to use another computer's: ${names.join(', ')}`,
+    );
+  };
+  if (!value || value === 'latest') return newest(pool());
   const exact = snapshots.filter(s => s.id === value);
   if (exact.length) return newest(exact);
   const prefix = snapshots.filter(s => s.id.startsWith(value));
@@ -285,10 +335,17 @@ export function resolve(snapshots: Snapshot[], selector = '', now = new Date()):
   const at = parseTime(value, now);
   const end = /^(today|yesterday|\d{4}-\d\d-\d\d(?: \d\d:\d\d)?)$/.test(value);
   const limit = BigInt(at.getTime()) * 1_000_000n + (end ? 999999n : 0n);
-  const eligible = snapshots.filter(s => timeValue(s.time) <= limit);
+  const candidates = pool();
+  const eligible = candidates.filter(s => timeValue(s.time) <= limit);
   if (eligible.length) return newest(eligible);
-  const oldest = snapshots.reduce((a, b) => (timeValue(a.time) < timeValue(b.time) ? a : b));
-  throw new Error(`no snapshot at or before ${localTime(at)} (oldest is ${localTime(oldest.time)})`);
+  const oldest = candidates.reduce((a, b) => (timeValue(a.time) < timeValue(b.time) ? a : b));
+  const others = computers(snapshots.filter(s => !candidates.includes(s)));
+  throw new Error(
+    `no snapshot at or before ${localTime(at)} (oldest is ${localTime(oldest.time)})` +
+      (others.length
+        ? `. That's for this computer. Add --computer <name> to use another computer's: ${others.join(', ')}`
+        : ''),
+  );
 }
 
 // Checks for the same type, mode, size, target and chunks. Modification time isn't compared.
