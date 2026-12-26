@@ -28,7 +28,7 @@ Clone the repository and build dependencies:
 ```sh
 git clone https://github.com/orgfrost/frost
 cd frost
-npm ci
+npm ci --ignore-scripts
 ```
 
 If you're developing on a machine with active scheduled backups, disable the scheduler during testing:

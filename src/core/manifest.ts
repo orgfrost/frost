@@ -344,6 +344,10 @@ export class Manifest {
     return !this.#closed && this.#chunks.size > 0;
   }
 
+  chunkIDs(): string[] {
+    return this.#closed ? [] : [...this.#chunks.keys()];
+  }
+
   chunkCount(): number {
     return this.#closed ? 0 : this.#chunks.size;
   }

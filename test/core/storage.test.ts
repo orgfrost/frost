@@ -159,7 +159,9 @@ test('Permafrost reference server contract, retries and paginated conformance', 
         return;
       }
       if (readOnly) return refuse(res, 403, 'read_only', 'uploads are paused');
-      if (used() - (objects.get(key)?.length ?? 0) + data.length > quota)
+      // What a deletion stores first fits even in a full account.
+      const deletion = key === 'frost.repo' || /^(locks|deletions)\//.test(key);
+      if (!deletion && used() - (objects.get(key)?.length ?? 0) + data.length > quota)
         return refuse(res, 507, 'quota_exceeded', 'this upload would go over 1000 bytes');
       objects.set(key, data);
       res.writeHead(204);
@@ -252,6 +254,10 @@ test('Permafrost reference server contract, retries and paginated conformance', 
       error instanceof APIError && error.status === 507 && error.detail === 'this upload would go over 1000 bytes',
   );
   assert.equal(requests - full, 1);
+
+  // The lock and record a deletion needs still fit.
+  await backend.putNew('locks/delete-1', Buffer.alloc(100));
+  await backend.putNew('deletions/1', Buffer.alloc(100));
   readOnly = true;
   await assert.rejects(
     backend.put('small', Buffer.from('x')),

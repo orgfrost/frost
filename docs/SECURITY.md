@@ -23,9 +23,11 @@ Vulnerabilities include unauthorized access to backup data or metadata, forging 
 | Chunk boundary | FastCDC seeded by a derived chunker subkey |
 | Compression | zstd compression applied before encryption when output shrinks |
 
-File data, file names, paths, directory structures and snapshot headers are encrypted. Object keys, snapshot IDs and ciphertext lengths are visible to storage hosts. Setup writes and deletes an empty, unencrypted probe object to verify storage connectivity.
+File data, file names, paths, directory structures and snapshot headers are encrypted. Object keys, snapshot IDs and ciphertext lengths are visible to storage hosts. Setup writes and deletes a small unencrypted probe object with no information in it to verify storage connectivity.
 
 Keys are never sent to remote storage or central servers.
+
+Anyone with the key and storage access can delete snapshots with `frost delete`, from any computer.
 
 **If you lose both the local machine and the recovery phrase, your backups cannot be recovered.**
 
@@ -34,11 +36,12 @@ Keys are never sent to remote storage or central servers.
 Storage operators can observe:
 
 - Total stored objects, sizes and upload times
-- Object types from key prefixes (`chunks/`, `snapshots/`, `trees/`)
+- Object types from key prefixes (`chunks/`, `snapshots/`, `trees/`, `locks/`, `deletions/`)
 - Backup schedule timing and source IP addresses
 - Net upload sizes per backup run
 - Modification frequency (snapshots are written only when files change)
 - Random snapshot identifiers
+- Which snapshots are deleted, and when
 
 Chunk names are keyed HMACs, so nobody can check whether you hold a known file by hashing it. Chunk boundaries are keyed too, so chunk sizes don't give the content away. Compression does run before encryption, though, so an object's size still reflects how well its data compresses.
 
@@ -56,7 +59,7 @@ Frost protects against:
 
 - Unauthorized access to backup data by cloud providers, server administrators or drive observers.
 - Leaked repository copies, bucket clones or stolen backup media.
-- Man-in-the-middle network interception (all traffic uses TLS or SSH, and payloads are authenticated).
+- Man-in-the-middle network interception (traffic uses TLS or SSH, except with an S3 endpoint set to plain HTTP or a loopback server, and payloads are always authenticated).
 - Remote SSH server spoofing via strict host-key verification.
 - Restores and local storage being redirected through links or junctions planted in the path.
 - Tampering, truncation or substitution of stored chunks.
@@ -66,7 +69,7 @@ Frost protects against:
 Frost does not protect against:
 
 - A compromised computer. Your key and SFTP credentials live in your config folder so scheduled backups can run unattended, which means anyone with root or your user account can read them. Use full-disk encryption and lock your screen.
-- Intentional data destruction or withheld data by storage operators. Independent secondary backups are recommended.
+- Intentional data destruction or withheld data by storage operators, or by anyone who holds your storage credentials. Independent secondary backups are recommended.
 - Rollback attacks where storage withholds the newest snapshots from a machine that has never seen them.
 - Traffic analysis based on backup frequency, payload sizes and connection timing.
 

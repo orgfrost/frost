@@ -47,6 +47,8 @@ Servers must process `If-None-Match: *` atomically across concurrent connections
 
 Servers enforce storage quotas prior to committing writes. Uploads exceeding quota limits return `507 quota_exceeded`. Replacing an existing object accounts only for the net difference in payload size. Read-only accounts reject uploads with `403 read_only` while permitting reads, listings and deletions.
 
+Frost stores small objects under `locks/` and `deletions/` before it deletes snapshots, and may replace `frost.repo` with one of the same size. Servers should accept these when an account is over its quota, or a full account can't delete anything to make room. The default service allows them up to 1 MiB in all.
+
 ### `GET /v1/objects/{key}`
 
 Downloads the object payload.
@@ -121,6 +123,9 @@ Error responses return JSON bodies:
 | 403 | `forbidden` | Token lacks permissions for requested operation |
 | 403 | `read_only` | Account is restricted from uploads |
 | 404 | `not_found` | Key does not exist |
+| 405 | `method_not_allowed` | Endpoint doesn't support the HTTP method |
+| 411 | `length_required` | `Content-Length` header is missing |
+| 412 | `already_exists` | Conditional create found an existing key |
 | 413 | `too_large` | Body exceeds 16 MiB limit |
 | 429 | `rate_limited` | Rate limit reached; inspect `Retry-After` header |
 | 500, 502, 503, 504 | `unavailable` | Transient server failure; retry request |

@@ -5,6 +5,7 @@ import * as config from '../core/config.js';
 import { APIError } from '../core/permafrost.js';
 import { runBackup } from './backup.js';
 import { runConfig } from './config.js';
+import { runDelete } from './delete.js';
 import { cantReachPermafrost, permafrostLookupFailed } from './connect.js';
 import { Context, type ContextOptions } from './context.js';
 import { commands, rootHelp } from './help.js';
@@ -39,8 +40,9 @@ const defs: Record<string, Record<string, 'bool' | 'value' | 'array'>> = {
     'log-file': 'value',
   },
   restore: { beside: 'bool', to: 'value', overwrite: 'bool', yes: 'bool', computer: 'value' },
-  status: { verify: 'bool', all: 'bool' },
+  status: { verify: 'bool', all: 'bool', json: 'bool' },
   browse: {},
+  delete: { 'dry-run': 'bool', yes: 'bool' },
   config: { 'show-secrets': 'bool', 'after-backup': 'bool' },
   key: {},
   update: { check: 'bool' },
@@ -168,13 +170,21 @@ export async function run(argv: string[], ctx = new Context()): Promise<void> {
 
   // Changes made to `config.toml` outside Frost take effect before the command runs. `init` writes its own settings,
   // `config get` prints only the value for scripts and a scheduled backup applies them itself.
+  // With `--json`, notes about them go to stderr, so stdout holds only the JSON.
   const action = parsed.args[0] ?? '';
-  if (parsed.command !== 'init' && !(parsed.command === 'config' && action === 'get') && !bool(parsed, 'scheduled'))
-    await applyConfigEdits(
-      ctx,
-      ['backup', 'restore', 'status', 'browse'].includes(parsed.command) ||
-        (parsed.command === 'key' && ['verify', 'import'].includes(action)),
-    );
+  if (parsed.command !== 'init' && !(parsed.command === 'config' && action === 'get') && !bool(parsed, 'scheduled')) {
+    const write = ctx.fmt.write;
+    if (bool(parsed, 'json')) ctx.fmt.write = ctx.error;
+    try {
+      await applyConfigEdits(
+        ctx,
+        ['backup', 'restore', 'status', 'browse', 'delete'].includes(parsed.command) ||
+          (parsed.command === 'key' && ['verify', 'import'].includes(action)),
+      );
+    } finally {
+      ctx.fmt.write = write;
+    }
+  }
 
   switch (parsed.command) {
     case 'init':
@@ -197,7 +207,9 @@ export async function run(argv: string[], ctx = new Context()): Promise<void> {
         computer: string(parsed, 'computer'),
       });
     case 'status':
-      return runStatus(ctx, bool(parsed, 'verify'), bool(parsed, 'all'));
+      return runStatus(ctx, bool(parsed, 'verify'), bool(parsed, 'all'), bool(parsed, 'json'));
+    case 'delete':
+      return runDelete(ctx, parsed.args, { dryRun: bool(parsed, 'dry-run'), yes: bool(parsed, 'yes') });
     case 'browse':
       // The TUI loads only when it's needed.
       if (ctx.hooks.browser) return ctx.hooks.browser(ctx);

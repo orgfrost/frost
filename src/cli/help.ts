@@ -11,6 +11,7 @@ export const commands = [
   ['restore [snapshot] [paths...]', 'Get files back from a snapshot'],
   ['status', 'Show recent snapshots, schedule and backup health'],
   ['browse', 'Open the snapshot browser'],
+  ['delete <snapshots...>', 'Delete snapshots and free the space only they use'],
   ['config [get|set|edit]', 'View or update configuration options without rerunning init'],
   ['key <show|verify|import>', 'Show, check or import your recovery phrase'],
   ['update', 'Update Frost to the latest release'],
@@ -42,6 +43,14 @@ const local = [
     [
       ['    --verify', 'run a verification now'],
       ['-a, --all', 'list all snapshots instead of only the 10 most recent'],
+      ['    --json', 'print the status as JSON, for scripts'],
+    ],
+  ],
+  [
+    'delete',
+    [
+      ['-n, --dry-run', 'show what would be deleted without deleting it'],
+      ['-y, --yes', "don't ask before deleting"],
     ],
   ],
   ['config', [['    --show-secrets', 'print credentials in full']]],

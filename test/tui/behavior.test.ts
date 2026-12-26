@@ -29,7 +29,7 @@ import { SetupModel, type SetupDeps } from '../../src/tui/setup.js';
 import { InputDecoder, runTerminal } from '../../src/tui/terminal.js';
 import { FileTree } from '../../src/tui/tree.js';
 import { ConnectError, RepoState } from '../../src/tui/types.js';
-import type { Snapshot, Tree, BrowserRepo } from '../../src/tui/types.js';
+import type { DeletePlan, Snapshot, Tree, BrowserRepo } from '../../src/tui/types.js';
 import { cells } from './ansi.js';
 
 // Creates a snapshot header with small fixed stats. Tests vary its ID and time.
@@ -99,6 +99,155 @@ function browser(repo: Partial<BrowserRepo> = {}, deps: Partial<BrowserDeps> = {
 }
 
 // The browser
+
+// Builds a deletion plan that counts what the browser does with it.
+const plan = (overrides: Partial<DeletePlan> = {}) => {
+  const calls = { runs: 0 };
+  const value: DeletePlan = {
+    bytes: 1_200_000,
+    damaged: false,
+    locksOut: false,
+    run: async () => void calls.runs++,
+    ...overrides,
+  };
+  return { calls, value };
+};
+
+test('deleting a snapshot needs [y], and reloads the list', async () => {
+  const older = snapshot('older-snap-0123456789', '2026-09-20T12:00:00Z');
+  let snaps = [snapshot(), older];
+  const p = plan();
+  const asked: string[] = [];
+  const m = browser({
+    snapshots: async () => snaps,
+    planDelete: async id => {
+      asked.push(id);
+      return p.value;
+    },
+  });
+  await m.init();
+  await m.onKey('enter');
+  assert.match(strip(m.footer()), /\[x\] delete/);
+  await m.onKey('x');
+  assert.deepEqual(asked, [snapshot().id]);
+  const shown = strip(m.view());
+  assert.match(shown, /Delete birch-cable-0123\?/);
+  assert.match(shown, /This can't be undone\./);
+  assert.match(shown, /Frees about 1\.2 MB/);
+  assert.match(shown, /newest snapshot from this computer/);
+
+  await m.onKey('enter');
+  assert.match(m.flash, /Press \[y\]/);
+  await m.onKey('esc');
+  assert.equal(m.screen, 'snapshots');
+  assert.deepEqual(p.calls, { runs: 0 });
+
+  await m.onKey('down');
+  await m.onKey('x');
+  assert.doesNotMatch(strip(m.view()), /newest snapshot/);
+  snaps = [snapshot()];
+  await m.onKey('y');
+  assert.deepEqual(p.calls, { runs: 1 });
+  assert.equal(m.screen, 'snapshots');
+  assert.equal(m.snaps.length, 1);
+  assert.equal(m.snapCur, 0);
+  assert.match(m.flash, /Deleted older-snap-0123 and freed about 1\.2 MB\./);
+});
+
+test('a failed deletion shows why, and closing the browser reports only a running one', async () => {
+  const p = plan({
+    run: async () => {
+      throw new Error('storage went away');
+    },
+  });
+  const m = browser({ planDelete: async () => p.value });
+  await m.init();
+  await m.onKey('enter');
+  await m.onKey('x');
+  await m.onKey('y');
+  assert.match(m.err!.message, /storage went away/);
+  await m.onKey('esc');
+  assert.equal(m.screen, 'snapshots');
+
+  await m.onKey('x');
+  m.close();
+  assert.equal(m.stoppedDelete, '');
+
+  // Closing during a deletion is reported, so the CLI can say how to finish it.
+  const running = browser({ planDelete: async () => plan({ run: () => new Promise(() => {}) }).value });
+  await running.init();
+  await running.onKey('enter');
+  await running.onKey('x');
+  void running.onKey('y');
+  running.close();
+  assert.equal(running.stoppedDelete, snapshot().id);
+
+  // A browser that can't delete doesn't offer to.
+  const without = browser();
+  await without.init();
+  await without.onKey('enter');
+  await without.onKey('x');
+  assert.equal(without.screen, 'snapshots');
+  assert.doesNotMatch(strip(without.footer()), /delete/);
+});
+
+test('the delete and find screens fill every window size exactly', async () => {
+  const m = browser({ planDelete: async () => plan({ damaged: true, locksOut: true }).value });
+  await m.init();
+  await m.onKey('enter');
+  await m.onKey('x');
+  const sizes = [1, 10, 24, 40, 50, 80, 120].flatMap(w => [1, 6, 14, 24, 40].map(h => [w, h]));
+  const check = () => {
+    for (const [w, h] of sizes) {
+      m.resize(w, h);
+      const rows = m.view().split('\n');
+      assert.equal(rows.length, h);
+      assert.ok(
+        rows.every(row => width(row) === w),
+        `${w}x${h}`,
+      );
+    }
+    m.resize(80, 24);
+  };
+  check();
+  m.resize(40, 12);
+  for (let i = 0; i < 30; i++) await m.onKey('down');
+  assert.match(strip(m.view()), /computers first|other computers/);
+  m.resize(80, 24);
+  await m.onKey('esc');
+  await m.onKey('enter');
+  await m.onKey('/');
+  check();
+  await m.onKey('d');
+  check();
+});
+
+test('finding a file by name goes to it in its folder', async () => {
+  const m = browser();
+  await m.init();
+  await m.onKey('enter');
+  await m.onKey('enter');
+  await m.onKey('/');
+  assert.match(strip(m.view()), /Type part of a file or folder name\./);
+
+  // Letters that are shortcuts elsewhere are typed here.
+  for (const k of ['q', 'h', 'v']) await m.onKey(k);
+  assert.equal(m.exited, false);
+  assert.match(strip(m.view()), /No file or folder has that in its name\./);
+  for (let i = 0; i < 3; i++) await m.onKey('backspace');
+  await m.onKey('z');
+  assert.deepEqual(m.find!.results, ['/data/Z']);
+  await m.onKey('backspace');
+  await m.onKey({ key: 'text', text: 'docs/' });
+  assert.deepEqual(m.find!.results, ['/data/docs/a']);
+  await m.onKey('enter');
+  assert.equal(m.find, undefined);
+  assert.equal(m.dir, '/data/docs');
+  assert.equal(m.tree!.children.get(m.dir)![m.fileCur], '/data/docs/a');
+  await m.onKey('/');
+  await m.onKey('esc');
+  assert.equal(m.screen, 'files');
+});
 
 test('Permafrost account access opens only from help for the default service', async () => {
   const opened: string[] = [];

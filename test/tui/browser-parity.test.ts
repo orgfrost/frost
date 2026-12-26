@@ -26,6 +26,10 @@ function fixtureModel(f: any): BrowserModel {
     exclude: c.Exclude ?? [],
     // The captures predate the schedule's time, day and catch-up settings, which the browser doesn't show.
     schedule: { enabled: c.Schedule.Enabled, every: c.Schedule.Every, time: '15:00', day: 'sunday', catch_up: true },
+    // Nor do they have the settings for old snapshots, notifications and upload speed.
+    keep: { daily: 0, weekly: 0, monthly: 0 },
+    notify: { failed: true },
+    upload: { limit: 0 },
     verify: { sample: c.Verify.Sample },
     update: { auto: c.Update.Auto },
     storage: {

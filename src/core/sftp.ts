@@ -11,6 +11,7 @@ import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { abortable, sleep } from './abort.js';
 import { errorCode } from './errors.js';
+import { pace } from './pace.js';
 import { sshString, u32, u64 } from './ssh-wire.js';
 import {
   attempts,
@@ -493,6 +494,7 @@ class Session {
     await each(ranges, window, async at => {
       // `sshString` copies the piece into the packet, so the caller's buffer is never queued on the pipe.
       const piece = data.subarray(at, Math.min(at + this.writeSize, data.length));
+      await pace(piece.length, signal);
       await this.simple(fxp.write, [sshString(handle), u64(at), sshString(piece)], 'write', signal);
     });
   }
@@ -792,7 +794,7 @@ export class SFTPBackend implements Backend {
         return;
       }
       try {
-        await this.#replace(session, temp, target, signal);
+        await this.#replace(session, key, temp, target, signal);
       } catch (error) {
         await remove();
         throw error;
@@ -821,8 +823,9 @@ export class SFTPBackend implements Backend {
   }
 
   // Moves the temporary file over the key. `posix-rename` replaces it in one step. Without it, plain `RENAME` refuses
-  // an existing key, so the old object goes first; chunks hold the same content either way.
-  async #replace(session: Session, temp: string, target: string, signal?: AbortSignal): Promise<void> {
+  // an existing key, so the old object goes first. That's only safe for chunks, which hold the same content either way.
+  // Losing `frost.repo` between the two steps would lose the repository.
+  async #replace(session: Session, key: string, temp: string, target: string, signal?: AbortSignal): Promise<void> {
     if (session.extensions.has('posix-rename@openssh.com')) {
       Session.status(
         await session.extended('posix-rename@openssh.com', [sshString(temp), sshString(target)], signal),
@@ -834,6 +837,11 @@ export class SFTPBackend implements Backend {
       await session.simple(fxp.rename, [sshString(temp), sshString(target)], 'rename', signal);
     } catch (error) {
       if (!isStatus(error, fx.failure)) throw error;
+      if (!key.startsWith('chunks/'))
+        throw new UnsafeFolderError(
+          `the server cannot replace ${target} in one step. Frost needs the posix-rename@openssh.com extension for that, which OpenSSH servers have`,
+          { cause: error },
+        );
       await session.simple(fxp.remove, [sshString(target)], 'remove', signal).catch(e => {
         if (!isStatus(e, fx.noSuchFile)) throw e;
       });

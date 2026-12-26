@@ -4,10 +4,11 @@
 import { statSync } from 'node:fs';
 import * as config from '../core/config.js';
 import { Key } from '../core/crypto.js';
+import { computers } from '../core/snapshot.js';
 import { location } from '../core/storage.js';
 import { Engine } from '../engine/index.js';
 import { loadState } from '../platform/update.js';
-import { runBrowser as browser, RestoreStopped } from '../tui/browser.js';
+import { runBrowser as browser, DeleteStopped, RestoreStopped } from '../tui/browser.js';
 import { setup } from '../tui/setup.js';
 import { connect, installKey, keyFileShown, unlock } from './connect.js';
 import { Context } from './context.js';
@@ -43,6 +44,34 @@ export async function runBrowser(ctx: Context): Promise<void> {
           repo.snapshots(known as Parameters<typeof repo.snapshots>[0], signal, unreadable),
         loadTree: (id, signal) => repo.loadTree(id, signal),
         restore: (id, opts, signal) => engine.restore(id, opts, signal),
+
+        // Deleting needs the manifest, so each step opens it again and lets go of it straight after. The question can
+        // stay on screen for hours, and a scheduled backup mustn't wait for the answer.
+        planDelete: async (id, signal) => {
+          const withApp = async <T>(work: (engine: Engine) => Promise<T>): Promise<T> => {
+            const app = await ctx.openApp();
+            try {
+              return await work(app.engine);
+            } finally {
+              await app.close();
+            }
+          };
+          return withApp(async engine => {
+            const plan = await engine.planDeletion([id], signal);
+            const snaps = await engine.repo.snapshots(engine.manifest!.snapshots(), signal, () => {});
+            return {
+              bytes: plan.bytes,
+              damaged: plan.unreadable > 0,
+              locksOut: engine.repo.info.version < 3 && computers(snaps).length > 1,
+              run: (progress, signal) =>
+                withApp(async engine =>
+                  (await engine.planDeletion([id], signal)).run(ctx.hooks.hostname(), signal, p => {
+                    if (p.phase === 'deleting') progress(p.done, p.total);
+                  }),
+                ),
+            };
+          });
+        },
       },
       app.cfg,
       state,
@@ -50,6 +79,12 @@ export async function runBrowser(ctx: Context): Promise<void> {
       { openBrowser: ctx.hooks.openBrowser },
     );
   } catch (err) {
+    if (err instanceof DeleteStopped) {
+      ctx.fmt.single(
+        ctx.fmt.caution('Deletion stopped.') + ' To finish it, run ' + ctx.fmt.bold('frost delete ' + err.id) + '.',
+      );
+      return;
+    }
     // A restore stopped by the user prints as a one-line result rather than an error.
     if (err instanceof RestoreStopped) {
       ctx.fmt.single(ctx.fmt.caution('Restore stopped.') + ' ' + err.message.replace(/^Restore stopped\. /, ''));

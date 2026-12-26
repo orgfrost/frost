@@ -9,8 +9,11 @@ import type { Snapshot, Tree, FileEntry } from './snapshot.js';
 import { validID, emptyStats } from './snapshot.js';
 import { DamagedObjectError, errExists, errNotFound, type Backend } from './storage.js';
 
-// Tracks the repository layout version. A format change needs a bump here and a migration.
+// Tracks the repository layout version. A format change needs a bump here and a migration. Version 3 has the same
+// objects as version 2, and says snapshots may have been deleted. Versions of Frost that only know 2 trust their own
+// list of chunks without looking for deletions, so 3 keeps them out. `allowDeletion` migrates.
 const layoutVersion = 2;
+const deletionVersion = 3;
 export const errNotInitialized = new Error('no Frost repository here yet');
 export const errWrongKey = new Error("this key doesn't match the repository");
 const errWrongHeader = new Error("snapshot header ID doesn't match its object name");
@@ -192,10 +195,19 @@ export class Repo {
       throw errWrongKey;
     }
     const info = JSON.parse(data.toString()) as Info;
-    if (info.version !== layoutVersion)
-      throw new Error(`repository format v${info.version} isn't supported by this Frost (wants v${layoutVersion})`);
+    if (info.version !== layoutVersion && info.version !== deletionVersion)
+      throw new Error(`repository format v${info.version} isn't supported by this Frost (wants v${deletionVersion})`);
     if (typeof info.id !== 'string' || !/^[a-fA-F0-9]{16}$/.test(info.id)) throw new Error('invalid repository ID');
     return new Repo(backend, key, info);
+  }
+
+  // Moves the repository to the version that allows deletion. Only a deletion does this, holding the storage lock, so
+  // storage nobody deletes from stays open to older versions.
+  async allowDeletion(signal?: AbortSignal): Promise<void> {
+    if (this.info.version >= deletionVersion) return;
+    const info = { ...this.info, version: deletionVersion };
+    await this.backend.put('frost.repo', this.key.seal(marshal(info), 'frost.repo'), signal);
+    this.info = info;
   }
 
   // Seals metadata under its object key and creates it conditionally, so concurrent clients can't overwrite repository
@@ -279,12 +291,14 @@ export class Repo {
 
   // Saves a snapshot in order by uploading file-list chunks, then `trees/<id>` and then `snapshots/<id>`, so a snapshot
   // can't appear before its data exists. `have` skips chunks storage already holds. Returns the chunks it uploaded,
-  // which a `SaveSnapshotError` also carries.
+  // which a `SaveSnapshotError` also carries. `ready` runs once the file list is stored and can still refuse the
+  // snapshot, which then leaves no tree behind.
   async saveSnapshot(
     snapshot: Snapshot,
     tree: Tree,
     have?: (id: string) => boolean,
     signal?: AbortSignal,
+    ready?: () => Promise<void>,
   ): Promise<Map<string, number>> {
     if (!validID(snapshot.id)) throw new Error(`invalid snapshot id ${JSON.stringify(snapshot.id)}`);
 
@@ -331,6 +345,13 @@ export class Repo {
     }
 
     try {
+      await ready?.();
+    } catch (error) {
+      await this.backend.delete('trees/' + snapshot.id, signal).catch(() => {});
+      throw new SaveSnapshotError(errorMessage(error), error, uploaded);
+    }
+
+    try {
       await this.putJSON('snapshots/' + snapshot.id, snapshotWire(snapshot), signal);
     } catch (error) {
       throw new SaveSnapshotError(
@@ -350,13 +371,19 @@ export class Repo {
     return snapshot;
   }
 
-  // Loads a file list through its tree index. The recorded length is checked as chunks arrive, so a bad index can't
-  // make Frost hold more than the recorded size.
-  async loadTree(id: string, signal?: AbortSignal): Promise<Tree> {
+  // Loads the ordered chunk IDs of a file list.
+  async loadTreeIndex(id: string, signal?: AbortSignal): Promise<TreeIndex> {
     if (!validID(id)) throw new Error(`invalid snapshot id ${JSON.stringify(id)}`);
     const index = await this.getJSON<TreeIndex>('trees/' + id, signal);
     if (!Array.isArray(index.chunks)) throw new Error('file list has invalid chunks');
-    const ids = index.chunks.map(parseID);
+    return { size: index.size, chunks: index.chunks.map(parseID) };
+  }
+
+  // Loads a file list through its tree index. The recorded length is checked as chunks arrive, so a bad index can't
+  // make Frost hold more than the recorded size.
+  async loadTree(id: string, signal?: AbortSignal): Promise<Tree> {
+    const index = await this.loadTreeIndex(id, signal);
+    const ids = index.chunks;
     if (!Number.isSafeInteger(index.size) || index.size < 0 || index.size > ids.length * maxSize)
       throw new Error('file list has an invalid size');
 
@@ -381,10 +408,16 @@ export class Repo {
     return tree;
   }
 
-  async snapshotIDs(signal?: AbortSignal): Promise<string[]> {
-    return (await this.backend.list('snapshots/', signal))
-      .map(value => value.slice('snapshots/'.length))
-      .filter(validID);
+  async #ids(prefix: string, signal?: AbortSignal): Promise<string[]> {
+    return (await this.backend.list(prefix, signal)).map(value => value.slice(prefix.length)).filter(validID);
+  }
+
+  snapshotIDs(signal?: AbortSignal): Promise<string[]> {
+    return this.#ids('snapshots/', signal);
+  }
+
+  treeIDs(signal?: AbortSignal): Promise<string[]> {
+    return this.#ids('trees/', signal);
   }
 
   // Loads every snapshot header in storage, reusing the ones in `known`. With `unreadable`, a header that's lost or

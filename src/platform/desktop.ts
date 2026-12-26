@@ -4,6 +4,7 @@
 import { spawn } from 'node:child_process';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
+import { withTimeout } from '../core/abort.js';
 import { run, type Runner } from './command.js';
 import { loadFFI, type FFIType } from './ffi-loader.js';
 
@@ -76,6 +77,53 @@ export const openFolder = openBrowser;
 
 export const reveal = (file: string, options: DesktopOptions = {}) =>
   start(revealCommand(file, options.platform), options, (options.platform ?? process.platform) === 'win32');
+
+// Raises a Windows notification through Windows PowerShell, which has an application ID that notifications need. The
+// text arrives on standard input, so it's never part of the script.
+const windowsNotification = `
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = New-Object Text.UTF8Encoding $false
+$text = [Console]::In.ReadToEnd() | ConvertFrom-Json
+[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+$xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent('ToastText02')
+$lines = $xml.GetElementsByTagName('text')
+[void]$lines.Item(0).AppendChild($xml.CreateTextNode($text.title))
+[void]$lines.Item(1).AppendChild($xml.CreateTextNode($text.text))
+$id = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'
+$toast = New-Object Windows.UI.Notifications.ToastNotification $xml
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id).Show($toast)
+`;
+
+// Shows a desktop notification, waiting up to 15 seconds. Linux needs `notify-send`. The scheduled run that calls this
+// may not know about the display, so it doesn't check for one.
+export async function notify(title: string, text: string, options: DesktopOptions = {}): Promise<void> {
+  const platform = options.platform ?? process.platform;
+  const [program, args, input]: [string, string[], string?] =
+    platform === 'win32'
+      ? [
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-Command', windowsNotification],
+          JSON.stringify({ title, text }),
+        ]
+      : platform === 'darwin'
+        ? // The text goes in as arguments, so AppleScript never parses it.
+          [
+            'osascript',
+            [
+              '-e',
+              'on run argv',
+              '-e',
+              'display notification (item 2 of argv) with title (item 1 of argv)',
+              '-e',
+              'end run',
+              title,
+              text,
+            ],
+          ]
+        : ['notify-send', ['--app-name=Frost', '--', title, text]];
+  const result = await (options.runner ?? run)(program, args, input, withTimeout(options.signal, 15_000));
+  if (result.code) throw new Error(result.stderr || 'the notification failed');
+}
 
 // Windows and macOS always have a folder picker. Linux needs zenity or a compatible fork.
 export async function canPick(options: DesktopOptions = {}): Promise<boolean> {

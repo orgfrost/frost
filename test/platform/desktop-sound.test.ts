@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
-import { available, openCommand, revealCommand, openBrowser, pickFolder } from '../../src/platform/desktop.js';
+import { available, openCommand, revealCommand, openBrowser, notify, pickFolder } from '../../src/platform/desktop.js';
 import {
   Player,
   Mixer,
@@ -26,6 +26,25 @@ import {
 
 // An SSH session has no usable desktop even when `DISPLAY` is set. URLs and paths are passed as single arguments, never
 // through a shell.
+test('notifications pass their text as data on every platform', async () => {
+  const calls: { program: string; args: string[]; input?: string | Buffer }[] = [];
+  const runner = async (program: string, args: string[], input?: string | Buffer) => {
+    calls.push({ program, args, input });
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  const text = `"; Remove-Item $(x) 'y'`;
+  for (const platform of ['win32', 'darwin', 'linux'] as const) await notify('Failed', text, { platform, runner });
+  assert.deepEqual(
+    calls.map(call => call.program),
+    ['powershell.exe', 'osascript', 'notify-send'],
+  );
+  assert.ok(!calls[0].args.join().includes('Remove-Item'));
+  assert.deepEqual(JSON.parse(String(calls[0].input)), { title: 'Failed', text });
+  assert.deepEqual(calls[1].args.slice(-2), ['Failed', text]);
+  assert.deepEqual(calls[2].args.slice(-3), ['--', 'Failed', text]);
+  await assert.rejects(notify('a', 'b', { runner: async () => ({ code: 1, stdout: '', stderr: 'nope' }) }), /nope/);
+});
+
 test('desktop integrations preserve URLs and treat paths as arguments', async () => {
   assert.equal(available({ DISPLAY: ':0' }, 'linux'), true);
   assert.equal(available({ SSH_TTY: '/dev/tty', DISPLAY: ':0' }, 'linux'), false);

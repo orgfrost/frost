@@ -77,6 +77,16 @@ export interface RestoreOptions {
   progress?: (p: { files: number; totalFiles: number; path: string }) => void;
 }
 
+// Describes what deleting a snapshot would do. `run` does it. Nothing is held in between, so a backup can start while the
+// question is on screen.
+export interface DeletePlan {
+  bytes: number;
+  damaged: boolean;
+  // Set when older versions of Frost on other computers lose access.
+  locksOut: boolean;
+  run(progress: (done: number, total: number) => void, signal?: AbortSignal): Promise<void>;
+}
+
 // `BrowserRepo` is the narrow repository surface the browser needs. The CLI adapts the real repository to it, and tests
 // fake it.
 export interface BrowserRepo {
@@ -86,4 +96,6 @@ export interface BrowserRepo {
   snapshots(known?: State['known'], signal?: AbortSignal, unreadable?: (id: string) => void): Promise<Snapshot[]>;
   loadTree(id: string, signal?: AbortSignal): Promise<Tree>;
   restore(id: string, opts: RestoreOptions, signal?: AbortSignal): Promise<RestoreResult>;
+  // Without this, the browser doesn't offer to delete.
+  planDelete?(id: string, signal?: AbortSignal): Promise<DeletePlan>;
 }

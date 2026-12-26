@@ -13,6 +13,7 @@ import { Key } from '../core/crypto.js';
 import { errorCode, errorMessage } from '../core/errors.js';
 import { errLocked, Manifest } from '../core/manifest.js';
 import { Repo, errNotInitialized, errWrongKey } from '../core/repo.js';
+import { limitUploads } from '../core/pace.js';
 import { sshProgram } from '../core/sftp.js';
 import type { Snapshot } from '../core/snapshot.js';
 import { ensureKey, installArgs } from '../core/sshkey.js';
@@ -67,6 +68,7 @@ export interface Hooks {
   openEditor: (command: string[], file: string) => Promise<void>;
   openBrowser: (url: string) => Promise<void>;
   reveal: (file: string) => Promise<void>;
+  notify: (title: string, text: string) => Promise<void>;
   // Holds Frost's own SSH key for self-hosted storage, made on first use, as its public `authorized_keys` line.
   sshKey: () => Promise<string>;
   // Runs `ssh` in the terminal to add a line to the server's `authorized_keys`. `ssh` asks for the password itself.
@@ -155,6 +157,7 @@ function defaultHooks(): Hooks {
     },
     openBrowser: desktop.openBrowser,
     reveal: desktop.reveal,
+    notify: desktop.notify,
     sshKey: () => ensureKey(),
 
     // The line goes in on standard input, while `ssh` talks to the terminal for the password and, the first time, the
@@ -335,6 +338,7 @@ export class Context {
   // Opens the repository alone.
   async openRepo(): Promise<{ cfg: config.Config; repo: Repo }> {
     const cfg = await config.load();
+    limitUploads(cfg.upload.limit);
     const key = await this.loadKey();
     const backend = this.hooks.backend(cfg.storage);
 

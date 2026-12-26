@@ -4,12 +4,14 @@
 import type { Manifest } from '../core/manifest.js';
 import type { Repo } from '../core/repo.js';
 import { backup, ownHosts } from './backup.js';
+import { Deletion, type DeleteProgress } from './delete.js';
 import { restore } from './restore.js';
 import type { BackupOptions, LastRun, RestoreOptions, VerifyResult } from './types.js';
 import { refreshSnapshots, verify } from './verify.js';
 export * from './types.js';
 export * from './restore.js';
 export { ownHosts } from './backup.js';
+export { deletable, expired, keepsAll, type Deletion, type DeleteProgress, type KeepRule } from './delete.js';
 export { goneText, unreadableText } from './verify.js';
 
 export class Engine {
@@ -36,6 +38,11 @@ export class Engine {
 
   verify(n: number, full = false, signal?: AbortSignal) {
     return verify(this, n, full, signal);
+  }
+
+  // Works out what deleting these snapshots frees. The result's `run` deletes them.
+  planDeletion(ids: string[], signal?: AbortSignal, progress?: (p: DeleteProgress) => void): Promise<Deletion> {
+    return Deletion.plan(this, ids, signal, progress);
   }
 
   refreshSnapshots(signal?: AbortSignal) {

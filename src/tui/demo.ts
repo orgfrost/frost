@@ -311,6 +311,26 @@ async function runDemo(options: DemoOptions): Promise<void> {
           repo.snapshots(known as Parameters<typeof repo.snapshots>[0], signal, unreadable),
         loadTree: (id, signal) => repo.loadTree(id, signal),
         restore: (id, opts, signal) => new Engine(repo).restore(id, opts, signal),
+        planDelete: async (id, signal) => {
+          const withEngine = async <T>(use: (engine: Engine) => Promise<T>): Promise<T> => {
+            const manifest = await Manifest.open(path.join(work, 'manifest.jsonl'));
+            try {
+              return await use(new Engine(repo, manifest));
+            } finally {
+              await manifest.close();
+            }
+          };
+          const plan = await withEngine(engine => engine.planDeletion([id], signal));
+          return {
+            bytes: plan.bytes,
+            damaged: plan.unreadable > 0,
+            locksOut: false,
+            run: (progress, signal) =>
+              withEngine(async engine =>
+                (await engine.planDeletion([id], signal)).run(demoHost, signal, p => progress(p.done, p.total)),
+              ),
+          };
+        },
       },
       cfg,
       state,

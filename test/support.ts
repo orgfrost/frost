@@ -13,7 +13,7 @@ import { Repo } from '../src/core/repo.js';
 import { errExists, errNotFound, type Backend } from '../src/core/storage.js';
 import { Engine } from '../src/engine/index.js';
 
-// In this in-memory backend, `beforePut` and `beforeGet` let tests delay or fail single objects, `lists` counts only
+// In this in-memory backend, `puts` counts stored backup data, leaving out the lock every backup holds, `beforePut` and `beforeGet` let tests delay or fail single objects, `lists` counts only
 // chunk listings (one per full chunk sync) and `place` is the storage location the engine sees, so a test can pretend
 // the repository moved.
 export class Memory implements Backend {
@@ -43,7 +43,11 @@ export class Memory implements Backend {
     signal?.throwIfAborted();
     await this.beforePut?.(key);
     this.objects.set(key, Buffer.from(data));
-    this.puts++;
+    this.#count(key);
+  }
+
+  #count(key: string) {
+    if (!key.startsWith('locks/')) this.puts++;
   }
 
   // The check and the write happen with no await between them, so concurrent creates have one winner, like a real
@@ -53,7 +57,7 @@ export class Memory implements Backend {
     await this.beforePut?.(key);
     if (this.objects.has(key)) throw errExists;
     this.objects.set(key, Buffer.from(data));
-    this.puts++;
+    this.#count(key);
   }
 
   async get(key: string, signal?: AbortSignal): Promise<Buffer> {

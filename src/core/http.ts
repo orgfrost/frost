@@ -3,6 +3,7 @@
 
 import http from 'node:http';
 import https from 'node:https';
+import { pace, pieceSize, uploadsLimited } from './pace.js';
 
 export interface HTTPResponse {
   status: number;
@@ -38,8 +39,19 @@ export const request: Transport = (url, method, headers, body, limit, signal) =>
     });
     req.on('timeout', () => req.destroy(new Error('request timed out')));
     req.on('error', reject);
-    req.end(body);
+    if (body && uploadsLimited()) sendPaced(req, body, signal).catch(error => req.destroy(error));
+    else req.end(body);
   });
+
+// Sends a body in small pieces at the speed `upload.limit` allows.
+async function sendPaced(req: http.ClientRequest, body: Buffer, signal?: AbortSignal): Promise<void> {
+  for (let at = 0; at < body.length && !req.destroyed; at += pieceSize) {
+    const piece = body.subarray(at, at + pieceSize);
+    await pace(piece.length, signal);
+    if (!req.destroyed) req.write(piece);
+  }
+  if (!req.destroyed) req.end();
+}
 
 // Reads a body into one buffer, enforcing `limit` and, when `size` is known, the exact length. It allocates a known
 // size once up front. Errors about the size start with "storage response", which clients never retry because the same

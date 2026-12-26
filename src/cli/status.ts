@@ -5,11 +5,12 @@ import * as config from '../core/config.js';
 import { errorMessage } from '../core/errors.js';
 import { computers, newestFirst, sameHost, shortOf, shorten, type Snapshot } from '../core/snapshot.js';
 import { ago, localTime } from '../core/time.js';
-import { goneText, unreadableText } from '../engine/index.js';
+import { goneText, keepsAll, unreadableText, type Engine, type LastRun } from '../engine/index.js';
 import * as update from '../platform/update.js';
 import { humanBytes, printable, truncate, width as cells } from '../ui/text.js';
 import { earlierHint, earlierText, missingList, readUsage, usageNotice } from './backup.js';
 import { Context } from './context.js';
+import { keepText } from './delete.js';
 import { Block, humanCount, inTime, plural } from './format.js';
 import { loadKnown, movable, repositoryParts, StorageError } from './known.js';
 import { loadRuns, nextBackup } from './runs.js';
@@ -90,13 +91,100 @@ export function printSnapshots(
   } else block.close();
 }
 
-export async function runStatus(ctx: Context, verify: boolean, all: boolean): Promise<void> {
+// `frost status --json`
+
+const toJSON = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
+
+// Says when the next backup runs. `time` is only set for one that's ahead.
+async function nextJSON(ctx: Context, cfg: config.Config): Promise<{ state: string; time: string | null }> {
+  if (!cfg.schedule.enabled) return { state: 'off', time: null };
+  let times;
+  try {
+    times = config.times(cfg.schedule);
+  } catch {
+    return { state: 'invalid', time: null };
+  }
+  if (!(await ctx.hooks.scheduleInstalled())) return { state: 'missing', time: null };
+  const next = nextBackup(times, cfg.schedule.catch_up, await loadRuns(), ctx.hooks.clock());
+  return typeof next === 'string' ? { state: next, time: null } : { state: 'scheduled', time: next.toISOString() };
+}
+
+// Prints everything `frost status` shows, always with every snapshot. Scripts depend on these names, so they only ever
+// gain fields. Times are UTC and sizes are bytes.
+async function printJSON(ctx: Context, cfg: config.Config, engine: Engine): Promise<void> {
+  const { snaps, missing, unreadable } = await engine.refreshSnapshots(ctx.signal);
+  const last = engine.lastBackup();
+  const check = engine.lastVerify();
+  const used = await readUsage(engine.repo.backend, ctx.signal);
+  const own = engine.ownHosts(ctx.hooks.hostname());
+  ctx.fmt.write(
+    toJSON({
+      version: ctx.version,
+      storage: {
+        name: String(engine.repo.backend),
+        used_bytes: used?.used ?? null,
+        quota_bytes: used?.quota || null,
+        message: used?.message || null,
+      },
+      last_backup: last
+        ? {
+            ok: !last.error,
+            time: last.time,
+            snapshot: last.snapshot_id ?? null,
+            unchanged: !!last.unchanged,
+            skipped: last.skipped ?? 0,
+            kept: last.kept ?? 0,
+            not_found: last.missing ?? [],
+            error: last.error ?? null,
+          }
+        : null,
+      last_scheduled_error: await scheduledFailure(ctx, last),
+      next_backup: await nextJSON(ctx, cfg),
+      health: check
+        ? {
+            ok: !check.failures?.length,
+            time: check.time,
+            checked: check.checked,
+            known: !!check.known,
+            problems: check.failures ?? [],
+          }
+        : null,
+      missing_snapshots: missing,
+      unreadable_snapshots: unreadable,
+      snapshots: snaps.sort(newestFirst).map(s => ({
+        id: s.id,
+        time: s.time,
+        computer: s.host,
+        this_computer: own.some(name => sameHost(name, s.host)),
+        paths: s.paths,
+        files: s.stats.files,
+        bytes: s.stats.bytes,
+        new_bytes: s.stats.new_bytes,
+      })),
+    }),
+  );
+}
+
+// Returns why the last scheduled run failed, when it failed before it reached the backups.
+async function scheduledFailure(
+  ctx: Context,
+  last: LastRun | undefined,
+): Promise<{ time: string; error: string } | null> {
+  const runs = await loadRuns();
+  const run = runs.run;
+  if (!run?.scheduled || run.ok || running(ctx, runs)) return null;
+  if (last && Date.parse(last.time) >= Date.parse(run.started)) return null;
+  return { time: run.finished ?? run.started, error: run.error || 'it stopped before it finished' };
+}
+
+export async function runStatus(ctx: Context, verify: boolean, all: boolean, json = false): Promise<void> {
   // If the storage can't be opened, shows why and whether the last backup failed too, then fails.
   let app;
   try {
     app = await ctx.openApp();
   } catch (err) {
-    if (!(err instanceof StorageError)) throw err;
+    if (json) ctx.fmt.write(toJSON({ version: ctx.version, error: errorMessage(err) }));
+    if (json || !(err instanceof StorageError)) throw err;
     const block = ctx.fmt.block();
     block.open('Frost', ctx.version);
     block.gap();
@@ -113,6 +201,12 @@ export async function runStatus(ctx: Context, verify: boolean, all: boolean): Pr
 
   try {
     const engine = app.engine;
+    if (json) {
+      const checked = verify && (await engine.verify(app.cfg.verify.sample || 20, true, ctx.signal));
+      await printJSON(ctx, app.cfg, engine);
+      if (checked && checked.failures?.length) throw new Error('verification failed');
+      return;
+    }
     const fmt = ctx.fmt;
     const block = fmt.block();
     let verifyFailed = false;
@@ -168,16 +262,11 @@ export async function runStatus(ctx: Context, verify: boolean, all: boolean): Pr
       );
 
     // A scheduled run that failed before it reached the backups left no trace in the row above.
-    const runs = await loadRuns();
-    const run = runs.run;
-    if (run?.scheduled && !run.ok && !running(ctx, runs) && !(last && Date.parse(last.time) >= Date.parse(run.started)))
+    const failed = await scheduledFailure(ctx, last);
+    if (failed)
       block.failRow(
         'scheduled',
-        fmt.error('last run failed') +
-          ' ' +
-          ago(run.finished ?? run.started) +
-          ': ' +
-          (run.error ? fmt.errorText(run.error) : 'it stopped before it finished'),
+        fmt.error('last run failed') + ' ' + ago(failed.time) + ': ' + fmt.errorText(failed.error),
       );
 
     const [next, level] = await nextRun(ctx, app.cfg);
@@ -224,6 +313,8 @@ export async function runStatus(ctx: Context, verify: boolean, all: boolean): Pr
           (shared ? fmt.dim(' from this computer') : ''),
       );
     else if (shared) block.row('protected', fmt.dim('no snapshots from this computer yet'));
+
+    if (!keepsAll(app.cfg.keep)) block.row('keeping', keepText(app.cfg.keep));
 
     // Storage that reports its use gets a row, which leads with the storage's warning when it has one.
     const used = await readUsage(engine.repo.backend, ctx.signal);

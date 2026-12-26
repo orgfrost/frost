@@ -4,9 +4,11 @@
 
 import { parseID } from '../core/crypto.js';
 import { errorMessage } from '../core/errors.js';
+import { deleting } from '../core/locks.js';
 import { ChunkError, isLost } from '../core/repo.js';
 import { newestFirst } from '../core/snapshot.js';
 import { syncDue, syncChunks, type ChunkSync } from './backup.js';
+import { deletedSnapshots, listDeletions, newDeletions } from './delete.js';
 import type { EngineLike, VerifyResult } from './types.js';
 
 export function goneText(n: number): string {
@@ -23,14 +25,16 @@ export function unreadableText(ids: string[]): string {
 }
 
 // Replaces the manifest's snapshot headers with the ones in storage (reusing cached headers), counts known snapshots
-// that have disappeared and lists the ones that can't be read.
+// that have disappeared and lists the ones that can't be read. Snapshots someone deleted with Frost haven't disappeared.
 export async function refreshSnapshots(e: EngineLike, signal?: AbortSignal) {
   if (!e.manifest) throw new Error('refreshing snapshots needs a manifest');
   const cached = e.manifest.snapshots();
   const unreadable: string[] = [];
   const snaps = await e.repo.snapshots(cached, signal, id => unreadable.push(id));
   const have = new Set(snaps.map(s => s.id));
-  const missing = [...cached.keys()].filter(id => !have.has(id)).length;
+  const absent = [...cached.keys()].filter(id => !have.has(id));
+  const deleted = absent.length ? await deletedSnapshots(e.repo, signal) : new Set();
+  const missing = absent.filter(id => !deleted.has(id)).length;
   signal?.throwIfAborted();
   await e.manifest.setSnapshots(snaps);
   return { snaps, missing, unreadable };
@@ -41,7 +45,12 @@ export async function refreshSnapshots(e: EngineLike, signal?: AbortSignal) {
 export async function verify(e: EngineLike, n: number, full: boolean, signal?: AbortSignal): Promise<VerifyResult> {
   if (!e.manifest) throw new Error('verification needs a manifest');
   if (n < 0) throw new Error("verification sample can't be negative");
-  let synced = full || (await syncDue(e, signal));
+  const activity = async () => ({
+    active: await deleting(e.repo, signal),
+    records: (await listDeletions(e.repo, signal)).join(),
+  });
+  const before = await activity();
+  let synced = full || !!(await newDeletions(e, signal)) || (await syncDue(e, signal));
   if (synced) await syncChunks(e, signal);
 
   // A snapshot that disappeared counts as a failure once; refreshing forgets it.
@@ -84,6 +93,19 @@ export async function verify(e: EngineLike, n: number, full: boolean, signal?: A
   );
   signal?.throwIfAborted();
   const reported = new Set(bad);
+
+  // Another computer may have deleted a sampled chunk since the list was read. One that's off a fresh list was deleted
+  // rather than lost, and the check of the newest file list below still finds anything it needs.
+  if (errors.some(isLost)) {
+    const after = await activity();
+    if (before.active || after.active || before.records !== after.records) {
+      await syncChunks(e, signal);
+      synced = true;
+      sample.forEach((id, i) => {
+        if (isLost(errors[i]) && !reported.has(id) && !manifest.hasChunk(id)) errors[i] = undefined;
+      });
+    }
+  }
   let known = !gone;
   if (unreadable.length) {
     res.failures!.push(unreadableText(unreadable));
@@ -137,6 +159,7 @@ export async function verify(e: EngineLike, n: number, full: boolean, signal?: A
       }
     } catch (err) {
       signal?.throwIfAborted();
+      if (isLost(err) && !(await e.repo.snapshotIDs(signal)).includes(newest.id)) return finish();
       res.failures!.push(`snapshot ${newest.id} file list: ${errorMessage(err)}`);
       known = false;
 
@@ -149,10 +172,13 @@ export async function verify(e: EngineLike, n: number, full: boolean, signal?: A
     }
   }
 
-  signal?.throwIfAborted();
-  res.failures!.sort();
-  if (res.failures!.length && known) res.known = true;
-  signal?.throwIfAborted();
-  await manifest.putMeta('verify', res);
-  return res;
+  return finish();
+
+  async function finish(): Promise<VerifyResult> {
+    signal?.throwIfAborted();
+    res.failures!.sort();
+    if (res.failures!.length && known) res.known = true;
+    await manifest.putMeta('verify', res);
+    return res;
+  }
 }

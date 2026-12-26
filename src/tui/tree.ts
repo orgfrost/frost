@@ -60,6 +60,17 @@ export class FileTree {
     }
   }
 
+  // Finds entries whose name contains the text, ignoring case. Text with a slash is matched against the whole path.
+  find(text: string): string[] {
+    const wanted = text.trim().toLowerCase().replaceAll('\\', '/');
+    if (!wanted) return [];
+    const whole = wanted.includes('/');
+    const found: string[] = [];
+    for (const p of this.files.keys())
+      if ((whole ? p : p.slice(p.lastIndexOf('/') + 1)).toLowerCase().includes(wanted)) found.push(p);
+    return found.sort(compare);
+  }
+
   isDir(p: string): boolean {
     return this.files.get(p)?.type === 'dir';
   }

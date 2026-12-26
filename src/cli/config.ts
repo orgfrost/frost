@@ -7,9 +7,11 @@ import path from 'node:path';
 import * as config from '../core/config.js';
 import { errorCode, errorMessage } from '../core/errors.js';
 import { location } from '../core/storage.js';
+import { keepsAll } from '../engine/index.js';
 import { ownerOnlyFolder } from '../platform/acl.js';
 import { printable } from '../ui/text.js';
 import { Context } from './context.js';
+import { keepText } from './delete.js';
 import { Block, tildify } from './format.js';
 import { rememberChecked } from './known.js';
 import { checkStorageChange } from './storagecheck.js';
@@ -317,5 +319,15 @@ export async function runConfig(ctx: Context, args: string[], showSecrets: boole
   await storageChecked(ctx, was.storage, cfg.storage);
   const done = await resync(ctx, was.schedule, cfg);
   block.gap();
+  if (args[1].startsWith('keep.') && !keepsAll(cfg.keep)) {
+    block.line(`From the next backup on, Frost deletes this computer's old snapshots and keeps ${keepText(cfg.keep)}.`);
+    block.warn(
+      ctx.fmt.caution('If other computers share this storage, update Frost on all of them before then.') +
+        '\n' +
+        ctx.fmt.dim("Older versions can't open the storage once snapshots have been deleted."),
+    );
+    block.line('See which ones go with ' + ctx.fmt.bold('frost backup --dry-run') + '.');
+    block.gap();
+  }
   block.close(ctx.fmt.good('Saved.') + done);
 }

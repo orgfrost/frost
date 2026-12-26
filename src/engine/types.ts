@@ -21,6 +21,8 @@ export interface BackupOptions {
   exclude?: string[];
   dryRun?: boolean;
   host?: string;
+  // How long to wait for another computer that's deleting snapshots, in milliseconds.
+  lockWait?: number;
   progress?: (p: Progress) => void;
 }
 

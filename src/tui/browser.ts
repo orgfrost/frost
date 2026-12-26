@@ -9,10 +9,12 @@ import { isDefaultPermafrost, permafrostAccountPage } from '../core/permafrost.j
 import { shorten, shortOf, diff, sameHost } from '../core/snapshot.js';
 import { ago, localTime } from '../core/time.js';
 import { besideFolder, newRestoreFolder, canOverwrite, RestoreError } from '../engine/restore.js';
+import { keepsAll } from '../engine/delete.js';
 import * as desktop from '../platform/desktop.js';
 import { height, humanBytes, printable, strip, truncate, truncateLeft, width } from '../ui/text.js';
 import { Arcade, openGameSound, type GameSound } from './arcade.js';
-import { Form, type KeyEvent } from './input.js';
+import { deleteContent, deleteHints, DeleteState, freed } from './delete.js';
+import { Form, inputText, type KeyEvent } from './input.js';
 import {
   box,
   centerRow,
@@ -39,7 +41,7 @@ import { runTerminal, type TerminalOptions } from './terminal.js';
 import { FileTree, covered } from './tree.js';
 import type { BrowserRepo, Snapshot, Config, State, Change } from './types.js';
 
-type Screen = 'home' | 'snapshots' | 'files' | 'diff' | 'restore';
+type Screen = 'home' | 'snapshots' | 'files' | 'diff' | 'restore' | 'delete';
 
 // Layout helpers
 
@@ -125,6 +127,13 @@ export class RestoreStopped extends Error {
   }
 }
 
+// `runBrowser` throws this when the browser closes while it's deleting a snapshot.
+export class DeleteStopped extends Error {
+  constructor(readonly id: string) {
+    super('The deletion stopped partway.');
+  }
+}
+
 export class BrowserModel {
   // `close()` aborts this, cancelling any storage call still in flight.
   private readonly controller = new AbortController();
@@ -167,6 +176,14 @@ export class BrowserModel {
   trail = new Map<string, number>();
   selFiles = 0;
   selBytes = 0;
+
+  // The search inside the open snapshot, while [/] is active.
+  find?: { form: Form; results: string[]; cur: number };
+
+  // The delete dialog's state. `deleting` settles once a running deletion has let go of the storage.
+  del?: DeleteState;
+  deleting?: Promise<void>;
+  stoppedDelete = '';
 
   // These properties hold the comparison between two snapshots, with counts for its header.
   diffFrom?: Snapshot;
@@ -414,6 +431,11 @@ export class BrowserModel {
       return;
     }
 
+    if (this.find && this.screen === 'files' && !this.overlay && !this.loading) {
+      this.findKey(e);
+      return;
+    }
+
     if (this.game) {
       if (this.game.key(k)) {
         void this.game.snd?.close();
@@ -455,6 +477,10 @@ export class BrowserModel {
     }
     if (this.screen === 'restore') {
       await this.restoreKey(k);
+      return;
+    }
+    if (this.screen === 'delete') {
+      await this.deleteKey(k);
       return;
     }
 
@@ -525,10 +551,95 @@ export class BrowserModel {
       this.loading = 'Comparing snapshots';
       this.onChange?.();
       await this.loadDiff(from, cur);
-    }
+    } else if (k === 'x' && n && this.repo.planDelete) await this.startDelete(this.snaps[this.snapCur]);
 
     // Moving down or to the end of an empty list leaves the cursor at -1.
     this.snapCur = Math.max(this.snapCur, 0);
+  }
+
+  // Works out what deleting the snapshot frees, then asks.
+  async startDelete(s: Snapshot): Promise<void> {
+    this.loading = 'Checking what other snapshots need';
+    this.onChange?.();
+    try {
+      const plan = await this.repo.planDelete!(s.id, this.signal);
+      if (this.exited || this.signal?.aborted) return;
+      const own = this.st.own;
+      const foreign = own && !own.some(name => sameHost(name, s.host)) ? s.host : '';
+      const newest = this.snaps.find(other => sameHost(other.host, s.host)) === s;
+      this.del = new DeleteState(s, this.shortID(s.id), plan, foreign, newest);
+      this.screen = 'delete';
+    } catch (e) {
+      this.err = asError(e);
+      this.errorTop = 0;
+    } finally {
+      this.loading = '';
+      this.onChange?.();
+    }
+  }
+
+  // Only [y] deletes, so a stray enter can't. Nothing but ctrl+c stops a deletion that's running.
+  async deleteKey(k: string): Promise<void> {
+    const d = this.del!;
+    if (d.phase === 'running') return;
+    const most = this.dialogMaxTop(height(deleteContent(this)));
+    if (['up', 'k', 'pgup'].includes(k)) d.top = Math.max(Math.min(d.top, most) - 1, 0);
+    else if (['down', 'j', 'pgdown'].includes(k)) d.top = Math.min(d.top + 1, most);
+    else if (['esc', 'q', 'n', 'left', 'backspace'].includes(k)) {
+      this.del = undefined;
+      this.screen = 'snapshots';
+    } else if (k === 'y') {
+      d.phase = 'running';
+      this.onChange?.();
+      const work = d.plan.run((done, total) => {
+        d.done = done;
+        d.total = total;
+      }, this.signal);
+      this.deleting = work.catch(() => {});
+      try {
+        await work;
+        this.flash = `Deleted ${d.shown} and freed ${freed(d.plan.bytes)}.`;
+      } catch (e) {
+        this.err = asError(e);
+        this.errorTop = 0;
+      }
+      if (this.signal?.aborted) return;
+      this.del = undefined;
+      this.screen = 'snapshots';
+      this.loading = 'Refreshing';
+      this.onChange?.();
+      const failure = this.err;
+      await this.loadSnaps();
+      this.err ??= failure;
+      this.onChange?.();
+    } else this.flash = 'Press [y] to delete this snapshot, or [esc] to keep it.';
+  }
+
+  // Handles keys while finding a file. Typing narrows the list, and enter goes to the item in its folder.
+  findKey(e: KeyEvent): void {
+    const f = this.find!;
+    const n = f.results.length;
+    const page = Math.max(this.bodyH() - 2, 1);
+    if (e.key === 'esc') this.find = undefined;
+    else if (e.key === 'up') f.cur = Math.max(f.cur - 1, 0);
+    else if (e.key === 'down') f.cur = Math.max(Math.min(f.cur + 1, n - 1), 0);
+    else if (e.key === 'pgup') f.cur = Math.max(f.cur - page, 0);
+    else if (e.key === 'pgdown') f.cur = Math.max(Math.min(f.cur + page, n - 1), 0);
+    else if (e.key === 'enter') {
+      if (!n) return;
+      const p = f.results[f.cur];
+      this.trail.set(this.dir, this.fileCur);
+      this.dir = this.tree!.parent(p);
+      this.fileCur = Math.max((this.tree!.children.get(this.dir) ?? []).indexOf(p), 0);
+      this.fileTop = 0;
+      this.find = undefined;
+    } else {
+      const before = f.form.values()[0];
+      f.form.key(e);
+      if (f.form.values()[0] === before) return;
+      f.results = this.tree!.find(f.form.values()[0]);
+      f.cur = 0;
+    }
   }
 
   async filesKey(k: string): Promise<void> {
@@ -536,6 +647,7 @@ export class BrowserModel {
     const kids = t.children.get(this.dir) ?? [];
     const n = kids.length;
     if (k === 'esc') this.screen = 'snapshots';
+    else if (k === '/') this.find = { form: new Form([{ name: 'name' }]), results: [], cur: 0 };
     else if (['up', 'k'].includes(k)) this.fileCur = Math.max(this.fileCur - 1, 0);
     else if (['down', 'j'].includes(k)) this.fileCur = Math.min(this.fileCur + 1, n - 1);
     else if (k === 'pgup') this.fileCur = Math.max(this.fileCur - this.fileListH(), 0);
@@ -627,7 +739,8 @@ export class BrowserModel {
   // Tells the terminal loop whether to animate the game or a spinner.
   animation(): 'game' | 'spinner' | undefined {
     if (this.game?.phase === 'playing') return 'game';
-    if (this.loading || (this.screen === 'restore' && this.rs.phase === 'running')) return 'spinner';
+    if (this.loading || (this.screen === 'restore' && this.rs.phase === 'running') || this.del?.phase === 'running')
+      return 'spinner';
     return undefined;
   }
 
@@ -641,6 +754,7 @@ export class BrowserModel {
     this.stoppedRestore ||= this.screen === 'restore' && this.rs.phase === 'running';
     void this.game?.snd?.close();
     this.rs.pickController?.abort();
+    if (this.del?.phase === 'running') this.stoppedDelete ||= this.del.snap.id;
     this.controller.abort();
   }
 
@@ -670,8 +784,9 @@ export class BrowserModel {
     else if (this.overlay) body = this.dialog(this.overlayContent(), this.overlayW(), this.overlayTop);
     else if (this.screen === 'home') body = this.viewHome();
     else if (this.screen === 'snapshots') body = this.viewSnapshots();
-    else if (this.screen === 'files') body = this.viewFiles();
+    else if (this.screen === 'files') body = this.find ? this.viewFind() : this.viewFiles();
     else if (this.screen === 'diff') body = this.viewDiff();
+    else if (this.screen === 'delete') body = this.dialog(deleteContent(this), this.dialogW(64), this.del!.top);
     else body = this.dialog(restoreContent(this), this.dialogW(80), this.rs.top);
 
     // Fills the body out to the content area and clips the whole frame so every cell gets the background.
@@ -705,6 +820,7 @@ export class BrowserModel {
         ' → ' +
         truncate(this.shortID(this.diffTo?.id ?? ''), w);
     } else if (this.screen === 'restore') crumb = 'restore from ' + this.rs.shown;
+    else if (this.screen === 'delete') crumb = 'delete ' + this.del!.shown;
     if (this.game) crumb = 'icebreaker';
     else if (this.overlay) crumb = this.overlay;
     if (crumb) left += style('dim', '  ' + truncate(crumb, Math.max(this.innerW() - width(left) - 2, 0)));
@@ -741,14 +857,18 @@ export class BrowserModel {
               hint('enter', 'open'),
               hint('d', 'diff'),
               hint('m', this.snaps[this.snapCur].id === this.marked ? 'unmark' : 'mark'),
+              ...(this.repo.planDelete ? [hint('x', 'delete')] : []),
               hint('esc', 'back'),
             ]
           : [hint('esc', 'back')];
+      else if (this.screen === 'delete') hints = deleteHints(this);
+      else if (this.find) hints = [hint('enter', 'go to'), hint('↑↓', 'move'), hint('esc', 'close')];
       else if (this.screen === 'files')
         hints = [
           hint('space', 'select'),
           hint('r', 'restore'),
           hint('enter', 'open'),
+          hint('/', 'find'),
           hint('←', 'up'),
           hint('esc', 'snapshots'),
         ];
@@ -762,7 +882,7 @@ export class BrowserModel {
           if (this.rs.phase === 'done') hints = [hint('enter', 'files'), hint('q', 'quit')];
           hints.splice(1, 0, hint('pgup pgdn', 'scroll'));
         }
-      } else {
+      } else if (this.screen !== 'delete' && !this.find) {
         const optional = [hint('v', this.keyHint()), hint('s', 'settings')];
         const keep = [hint('h', 'help'), hint('q', 'quit')];
         while (optional.length && width([...hints, ...optional, ...keep].join('   ')) > w) optional.pop();
@@ -1000,6 +1120,38 @@ export class BrowserModel {
     return box(lines.join('\n'), true, { w: w - 2, h });
   }
 
+  // Draws the search field above what it found. Paths lose their start when they're too long, so names stay visible.
+  viewFind(): string {
+    const f = this.find!;
+    const inner = this.innerW() - 4;
+    const h = this.bodyH();
+    const [, sw] = fileColumns(inner);
+    const typed = f.form.values()[0];
+    const count = typed ? `${f.results.length} found` : '';
+    const room = Math.max(inner - 6 - (count ? width(count) + 2 : 0), 1);
+    const lines = [
+      pad(style('dim', 'find  ') + pad(inputText(f.form.fields[0], false, true, room), room), inner - width(count)) +
+        style('dim', count),
+      pad(style('faded', '─'.repeat(inner)), inner),
+    ];
+    const listH = Math.max(h - lines.length, 1);
+    if (!typed) lines.push(...para('dim', 'Type part of a file or folder name.', inner).split('\n'));
+    else if (!f.results.length)
+      lines.push(...para('dim', 'No file or folder has that in its name.', inner).split('\n'));
+    const top = windowTop(f.cur, f.results.length, listH);
+    const pw = Math.max(inner - (sw ? sw + 2 : 0), 1);
+    for (let i = top; i < Math.min(top + listH, f.results.length); i++) {
+      const p = f.results[i];
+      const entry = this.tree!.files.get(p)!;
+      const dir = entry.type === 'dir';
+      const name = relToRoot(p, this.snap?.paths ?? []) + (dir ? '/' : '');
+      const bytes = dir ? (this.tree!.totals.get(p)?.bytes ?? 0) : (entry.size ?? 0);
+      const text = padPlain(truncateLeft(printable(name), pw), pw) + (sw ? '  ' + humanBytes(bytes).padStart(sw) : '');
+      lines.push(i === f.cur ? style('selected', padPlain(text, inner)) : pad(style('text', text), inner));
+    }
+    return box(lines.slice(0, h).join('\n'), true, { w: this.innerW() - 2, h });
+  }
+
   // Draws the counts of added, removed and changed files above the comparison, wrapped to fit.
   diffHeader(): string[] {
     const inner = this.innerW() - 4;
@@ -1116,14 +1268,16 @@ export class BrowserModel {
       ['←', 'parent folder'],
     ]);
     const snapshots = section('Snapshots', [
-      ['d', 'compare with previous snapshot'],
+      ['d', 'compare with previous'],
       ['m', 'mark source, then [d] on another snapshot'],
+      ...(this.repo.planDelete ? [['x', 'delete snapshot'] as [string, string]] : []),
     ]);
     const files = section('Files', [
       ['space', 'select / unselect'],
       ['a', 'select / clear all'],
       ['c', 'clear selection'],
-      ['r', 'restore selected or focused item'],
+      ['r', 'restore selection'],
+      ['/', 'find by name'],
     ]);
 
     const body =
@@ -1157,12 +1311,21 @@ export class BrowserModel {
     lines.push(fill(w));
     row('automatic backups', this.cfg.schedule.enabled ? this.cfg.schedule.every : 'off');
     if (this.st.updates) row('updates', this.st.updates);
+    if (!keepsAll(this.cfg.keep)) row('old snapshots', 'keeping ' + this.keepLabel());
+    if (this.cfg.upload.limit) row('upload limit', `${this.cfg.upload.limit} Mbit/s`);
     row('spot check', `${this.cfg.verify.sample} chunks after each backup`);
     lines.push(fill(w));
     row('storage', this.repo.label);
     rowValue('key fingerprint', this.keyLabel());
     lines.push(fill(w), ...settingsFooter(this.st.version ?? '', w));
     return stack(...lines.map(l => pad(l, w)));
+  }
+
+  keepLabel(): string {
+    const { daily, weekly, monthly } = this.cfg.keep;
+    return [daily && daily + ' daily', weekly && weekly + ' weekly', monthly && monthly + ' monthly']
+      .filter(Boolean)
+      .join(', ');
   }
 
   errorContent(): string {
@@ -1459,6 +1622,8 @@ export async function runBrowser(
     await runTerminal(m, options);
   } finally {
     m.close();
+    await m.deleting;
   }
+  if (m.stoppedDelete) throw new DeleteStopped(m.stoppedDelete);
   if (m.stoppedRestore) throw new RestoreStopped();
 }

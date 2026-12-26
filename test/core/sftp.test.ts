@@ -169,6 +169,14 @@ test('SFTP conditional creates need hard links and fail closed without them', as
   assert.deepEqual(files(exists.root), ['trees/one']);
 });
 
+test('SFTP never removes frost.repo to replace it', async t => {
+  const { backend } = await setup(t, { extensions: ['hardlink@openssh.com'] });
+  await backend.prepare();
+  await backend.put('frost.repo', Buffer.from('first'));
+  await assert.rejects(backend.put('frost.repo', Buffer.from('second')), /cannot replace/);
+  assert.equal((await backend.get('frost.repo')).toString(), 'first');
+});
+
 test('SFTP replaces objects with plain RENAME when posix-rename is missing', async t => {
   const { backend, root } = await setup(t, { extensions: ['hardlink@openssh.com'] });
   await backend.prepare();

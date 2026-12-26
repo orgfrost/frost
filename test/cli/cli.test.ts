@@ -83,6 +83,9 @@ async function fixture(t: TestContext) {
     openBrowser: async () => {
       throw new Error('no browser in tests');
     },
+    notify: async () => {
+      throw new Error('no notifications in tests');
+    },
     latestRelease: async () => {
       throw new Error('no network in tests');
     },

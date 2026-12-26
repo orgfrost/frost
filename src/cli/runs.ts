@@ -17,12 +17,14 @@ import { hour, runAfter, runBefore, type Times } from '../platform/schedule.js';
 // `job` is the schedule the installed job follows, as `desiredJob` gives it. `pending` is a schedule waiting for a
 // running scheduled backup to finish, with `waiter` as the background process that will apply it. `run` tracks the last
 // full backup (started by the scheduler or by hand), the process running it and how it ended. Its `id` lets a run
-// update its own entry and nobody else's.
+// update its own entry and nobody else's. `notified` is when a notification last said that scheduled backups fail, and a
+// backup that works clears it.
 export interface Runs {
   installed?: string;
   job?: string;
   pending?: string;
   waiter?: number;
+  notified?: string;
   run?: {
     id: string;
     started: string;
@@ -103,8 +105,21 @@ export const rememberFinish = (id: string, ok: boolean, at: Date, error?: string
     r.run.finished = at.toISOString();
     r.run.ok = ok;
     if (error) r.run.error = error;
+    if (ok) delete r.notified;
     return true;
   });
+
+// Decides whether to show a notification for a failed scheduled backup, and records that it did. One a day is enough
+// while they keep failing, or an hourly schedule would show 24.
+export async function shouldNotify(at: Date): Promise<boolean> {
+  const last = recorded((await loadRuns()).notified, at);
+  if (last !== undefined && at.getTime() - last < 24 * hour - early) return false;
+  await updateRuns(r => {
+    r.notified = at.toISOString();
+    return true;
+  });
+  return true;
+}
 
 // When backups are due
 

@@ -20,10 +20,11 @@ import {
 import { existing, openRoot, sameFile, type RootFile } from '../platform/fs-root.js';
 import { humanBytes, printable, sentence, strip, truncateLeft } from '../ui/text.js';
 import { Context, errBusy, type App, type LogFile } from './context.js';
+import { deleteExpired, expiredSnapshots, keepText } from './delete.js';
 import { Block, Format, humanCount, logStamp, nativePath, plural, relative, statusLine, tildify } from './format.js';
 import { StorageError, rememberFailure } from './known.js';
 import { Prompter, requireConfirmation } from './prompt.js';
-import { loadRuns, nearby, rememberFinish, rememberStart } from './runs.js';
+import { loadRuns, nearby, rememberFinish, rememberStart, shouldNotify } from './runs.js';
 import { reconcileFromRun, running, storageNotes } from './sync.js';
 import { autoUpdate } from './update.js';
 
@@ -91,12 +92,23 @@ export async function runBackup(ctx: Context, flags: BackupFlags): Promise<void>
       if (runID) await rememberFinish(runID, !error, ctx.hooks.clock(), error ? errorMessage(error) : undefined);
       if (flags.scheduled) {
         if (log && error) log.add(strip(ctx.fmt.errorLine(error, ctx.fmt.blockOpen)) + '\n\n');
+        if (full && error) await notifyFailure(ctx, error);
         await autoUpdate(ctx);
       }
     } finally {
       await log?.close();
     }
   }
+}
+
+// Shows a desktop notification for a failed scheduled backup, which nobody is watching. One that can't be shown changes
+// nothing, since the log and `frost status` have the error too.
+async function notifyFailure(ctx: Context, error: unknown): Promise<void> {
+  try {
+    if (!(await config.loadFile()).notify.failed || !(await shouldNotify(ctx.hooks.clock()))) return;
+    const reason = printable(errorMessage(error).split('\n')[0]).slice(0, 200);
+    await ctx.hooks.notify('Frost backup failed', sentence(reason) + ' Run frost status for details.');
+  } catch {}
 }
 
 // Runs the backup on the open backups and prints its block, continuing the block `asked` opened when there is one.
@@ -114,6 +126,7 @@ async function backUp(ctx: Context, app: App, flags: BackupFlags, asked?: Prompt
         exclude: [...cfg.exclude.map(config.expand), ...flags.exclude],
         dryRun: flags.dryRun,
         host: ctx.hooks.hostname(),
+        lockWait: flags.scheduled ? scheduledLockWait : 0,
         progress,
       },
       ctx.signal,
@@ -129,13 +142,22 @@ async function backUp(ctx: Context, app: App, flags: BackupFlags, asked?: Prompt
   }
 
   const short = shorten([...engine.manifest!.snapshots().values()]);
+  const full = !flags.paths.length && !flags.exclude.length;
   if (flags.dryRun) {
-    printDryRun(block, res, short);
+    const old = full ? expiredSnapshots(ctx, engine, cfg.keep) : [];
+    const list = old.map(s => shortOf(short, s.id)).join('\n');
+    printDryRun(
+      block,
+      res,
+      short,
+      old.length ? `${plural(old.length, 'snapshot')} to delete (keeping ${keepText(cfg.keep)}):\n${list}` : '',
+    );
     return;
   }
   block.gap();
   printBackup(block, res);
   if (cfg.verify.sample > 0 && !flags.noVerify) await spotCheck(ctx, block, engine, cfg.verify.sample, res.unchanged);
+  if (full) await deleteExpired(ctx, block, engine, cfg.keep, flags.scheduled);
 
   // Storage that reports its use can warn that it's nearly full.
   const used = await readUsage(engine.repo.backend, ctx.signal);
@@ -548,7 +570,7 @@ export function printBackup(block: Block, res: BackupResult): void {
 }
 
 // Lists every file a dry run would upload new data from, sorted by path, and closes the block.
-export function printDryRun(block: Block, res: BackupResult, short: Map<string, string>): void {
+export function printDryRun(block: Block, res: BackupResult, short: Map<string, string>, old = ''): void {
   const snap = res.snapshot;
   const fmt = block.fmt;
 
@@ -556,6 +578,7 @@ export function printDryRun(block: Block, res: BackupResult, short: Map<string, 
   if (res.compared && !res.unchanged && !changesNone(res.changes)) block.row('changes', changesText(res.changes));
   block.row('files', humanCount(snap.stats.files) + ' (' + humanBytes(snap.stats.bytes) + ')');
   if (snap.missing?.length) block.warnRow('not found', fmt.caution(missingList(snap.missing)));
+  if (old) block.row('old', old);
   block.gap();
 
   if (res.unchanged) {

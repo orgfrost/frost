@@ -26,11 +26,13 @@ import path from 'node:path';
 import { setImmediate as yieldIO } from 'node:timers/promises';
 import { chunksFromReader, newTable, split, minSize, maxSize, type Table } from '../core/chunker.js';
 import { errorCode, errorMessage } from '../core/errors.js';
+import { LockConflict, StorageLock } from '../core/locks.js';
 import type { FileEntry as KnownFile, Manifest } from '../core/manifest.js';
 import { SaveSnapshotError } from '../core/repo.js';
 import { newID, compare, sameHost, timeValue } from '../core/snapshot.js';
 import { location } from '../core/storage.js';
 import { refuseDatalessReads } from '../platform/dataless.js';
+import { lockOwner, newDeletions } from './delete.js';
 import { listDigest, countChanges } from './changes.js';
 import { Excluder, slash } from './exclude.js';
 import { isPartial } from './restore.js';
@@ -94,8 +96,9 @@ export async function syncDue(e: EngineLike, signal?: AbortSignal): Promise<bool
 }
 
 // Replaces the manifest's chunk list with a listing of storage. Chunks known to be bad there are left out, so a backup
-// that still has their contents uploads them again.
-export async function syncChunks(e: EngineLike, signal?: AbortSignal): Promise<void> {
+// that still has their contents uploads them again. `deletions` lists the deletion records this listing is known to come
+// after. Only a backup can pass it, because its lock keeps deletions out.
+export async function syncChunks(e: EngineLike, signal?: AbortSignal, deletions?: string[]): Promise<void> {
   const where = await syncWhere(e, signal);
   const last = e.manifest!.getMeta<ChunkSync>('chunk_sync');
   const bad = new Set(last?.where === where ? last.bad : []);
@@ -104,6 +107,7 @@ export async function syncChunks(e: EngineLike, signal?: AbortSignal): Promise<v
   await e.manifest!.batch(tx => {
     tx.replaceChunks(ids);
     tx.putMeta('chunk_sync', { time: new Date().toISOString(), where, ...(bad.size ? { bad: [...bad] } : {}) });
+    if (deletions) tx.putMeta('deletions_seen', deletions);
   });
 }
 
@@ -222,6 +226,11 @@ class BackupRun {
   walked = 0;
   readonly retry: { p: string; f: File }[] = [];
 
+  // Keeps deletions on other computers out of the storage until the snapshot is saved. Storage that's full or read-only
+  // refuses the lock, which only matters once there's a snapshot to save.
+  lock?: StorageLock;
+  lockFailure: unknown;
+
   constructor(
     readonly e: EngineLike,
     readonly manifest: Manifest,
@@ -249,9 +258,11 @@ class BackupRun {
     let saved: LastSaved | undefined;
     let rememberFiles = false;
     try {
-      if (await syncDue(this.e, this.signal)) {
+      if (!this.opts.dryRun) await this.lockStorage();
+      const deletions = await newDeletions(this.e, this.signal);
+      if (deletions || (await syncDue(this.e, this.signal))) {
         try {
-          await syncChunks(this.e, this.signal);
+          await syncChunks(this.e, this.signal, this.lock && deletions);
         } catch (err) {
           throw new Error('reading repository chunk list: ' + errorMessage(err), { cause: err });
         }
@@ -274,7 +285,24 @@ class BackupRun {
         await this.record(failure, saved, rememberFiles);
       } catch (err) {
         if (!failure) throw err;
+      } finally {
+        await this.lock?.release();
       }
+    }
+  }
+
+  async lockStorage(): Promise<void> {
+    try {
+      this.lock = await StorageLock.acquire(this.e.repo, 'backup', {
+        owner: await lockOwner(this.manifest),
+        host: this.snap.host,
+        wait: this.opts.lockWait,
+        signal: this.signal,
+      });
+    } catch (err) {
+      this.signal?.throwIfAborted();
+      if (err instanceof LockConflict) throw err;
+      this.lockFailure = err;
     }
   }
 
@@ -486,8 +514,8 @@ class BackupRun {
 
   // 5. Saving and recording
 
-  // Saves the snapshot. Its file list is saved as chunks too, so a future prune must count the chunks listed by
-  // trees/<id> as referenced. Chunks uploaded before a failure are still recorded.
+  // Saves the snapshot, as long as no deletion could have run since the chunk list was checked. Chunks uploaded before a
+  // failure are still recorded.
   async save(digest: string, entries: string): Promise<LastSaved> {
     try {
       const uploaded = await this.e.repo.saveSnapshot(
@@ -495,6 +523,10 @@ class BackupRun {
         this.tree,
         id => this.manifest.hasChunk(id) || this.done.has(id),
         this.signal,
+        async () => {
+          if (!this.lock) throw this.lockFailure;
+          await this.lock.check(this.signal);
+        },
       );
       for (const [id, size] of uploaded) this.done.set(id, size);
     } catch (err) {

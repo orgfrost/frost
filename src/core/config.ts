@@ -18,7 +18,10 @@ export interface Config {
   paths: string[];
   exclude: string[];
   schedule: { enabled: boolean; every: string; time: string; day: string; catch_up: boolean };
+  keep: { daily: number; weekly: number; monthly: number };
   verify: { sample: number };
+  notify: { failed: boolean };
+  upload: { limit: number };
   update: { auto: boolean };
   storage: {
     backend: string;
@@ -44,7 +47,10 @@ export function defaultConfig(): Config {
     paths: [],
     exclude: ['.DS_Store', 'Thumbs.db', '*.tmp', '*.swp', 'node_modules', '.cache'],
     schedule: { enabled: true, every: 'daily', time: '15:00', day: 'sunday', catch_up: true },
+    keep: { daily: 0, weekly: 0, monthly: 0 },
     verify: { sample: 20 },
+    notify: { failed: true },
+    upload: { limit: 0 },
     update: { auto: true },
     storage: {
       backend: '',
@@ -128,7 +134,10 @@ export function validate(c: Config): void {
       } catch (error) {
         errors.push(errorMessage(error));
       }
+  for (const key of ['daily', 'weekly', 'monthly'] as const)
+    if (c.keep[key] < 0) errors.push(`keep.${key} can't be negative`);
   if (c.verify.sample < 0) errors.push("verify.sample can't be negative");
+  if (c.upload.limit < 0) errors.push("upload.limit can't be negative");
   const { backend, s3, sftp, local } = c.storage;
   if (backend === 's3') {
     if (!s3.endpoint || !s3.bucket) errors.push('storage.s3 needs an endpoint and a bucket');
@@ -330,10 +339,28 @@ day = ${q(c.schedule.day)}
 # as it's back. However many runs it missed, it backs up once.
 catch_up = ${c.schedule.catch_up}
 
+[keep]
+# Delete this computer's old snapshots after each backup, and keep the newest
+# one from each of this many days, weeks and months. Snapshots from the last
+# 24 hours always stay. 0 in all three keeps every snapshot. Update Frost on
+# every computer that shares the storage first, because v0.1.0 can't open it
+# once snapshots have been deleted.
+daily = ${c.keep.daily}
+weekly = ${c.keep.weekly}
+monthly = ${c.keep.monthly}
+
 [verify]
 # After a backup that saves a snapshot, and at least once a day otherwise,
 # download this many random chunks and check them. 0 turns the check off.
 sample = ${c.verify.sample}
+
+[notify]
+# Show a desktop notification when a scheduled backup fails.
+failed = ${c.notify.failed}
+
+[upload]
+# The most upload speed Frost uses, in megabits per second. 0 means no limit.
+limit = ${c.upload.limit}
 
 [update]
 # Install new Frost releases after a scheduled backup, at most every 20 hours.
@@ -389,7 +416,12 @@ const configKeys = [
   'schedule.enabled',
   'schedule.every',
   'schedule.time',
+  'keep.daily',
+  'keep.weekly',
+  'keep.monthly',
   'verify.sample',
+  'notify.failed',
+  'upload.limit',
   'update.auto',
   'storage.backend',
   'storage.s3.endpoint',
@@ -437,6 +469,16 @@ export function get(c: Config, key: string): string {
   return Array.isArray(value) ? value.join('\n') : String(value);
 }
 
+// Says what a number setting holds, for its error.
+const numbers: Record<string, string> = {
+  'storage.sftp.port': 'a port number',
+  'verify.sample': 'a number of chunks',
+  'keep.daily': 'a number of days',
+  'keep.weekly': 'a number of weeks',
+  'keep.monthly': 'a number of months',
+  'upload.limit': 'a whole number of megabits per second',
+};
+
 // Parses the new value by the type of the current one.
 export function set(c: Config, key: string, values: string[]): void {
   const [parent, name] = field(c, key);
@@ -452,9 +494,7 @@ export function set(c: Config, key: string, values: string[]): void {
     } else if (typeof old === 'number') {
       if (values.length !== 1) throw new Error('expected a number');
       if (!/^\+?\d+$/.test(values[0]) || !Number.isSafeInteger(Number(values[0])))
-        throw new Error(
-          `expected ${key === 'storage.sftp.port' ? 'a port number' : 'a number of chunks'}, got ${JSON.stringify(values[0])}`,
-        );
+        throw new Error(`expected ${numbers[key] ?? 'a whole number'}, got ${JSON.stringify(values[0])}`);
       value = Number(values[0]);
     } else {
       if (values.length !== 1) throw new Error(`expected one value, got ${values.length}`);

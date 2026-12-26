@@ -65,6 +65,7 @@ Contributions are welcome. Small fixes can go straight to a pull request and any
 
 | Doc | Covers |
 |---|---|
+| [CLI reference](docs/CLI.md) | Every command, flag, setting and file location |
 | [Architecture](docs/ARCHITECTURE.md) | The source layout, the repository format and how backup and restore work |
 | [Security](docs/SECURITY.md) | The encryption model and what your storage can see |
 | [Permafrost API](docs/PERMAFROST.md) | The storage protocol, for anyone running a compatible server |

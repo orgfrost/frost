@@ -1,6 +1,6 @@
 # CLI reference
 
-Frost has eight commands. Every command accepts `--config-dir <dir>` to override the default configuration directory and `-h` (`--help`) to print usage details. `frost --version` prints the installed version.
+Frost has nine commands. Every command accepts `--config-dir <dir>` to override the default configuration directory and `-h` (`--help`) to print usage details. `frost --version` prints the installed version.
 
 ## Installation
 
@@ -112,8 +112,8 @@ Frost needs storage that can create an object only when it doesn't exist yet, wh
 | Ceph (RGW) | Supported in modern releases |
 | SeaweedFS | Supported |
 | MinIO | Supported |
-| Backblaze B2 | Unsupported (missing `If-None-Match` on upload) |
-| Wasabi | Unsupported |
+| Backblaze B2 | Not documented, so setup's test decides |
+| Wasabi | Not documented, so setup's test decides |
 | Garage | Unsupported |
 
 ## `frost backup`
@@ -129,7 +129,9 @@ Backs up configured paths, uploading only data that changed. Unchanged states sa
 
 After saving a snapshot, Frost downloads and validates a random sample of chunks (`verify.sample`). If verification finds a new problem, `frost backup` exits with status `1`. Problems that an earlier check already reported show as a warning on every backup until they're repaired.
 
-In an interactive terminal, `frost backup` asks for confirmation if a scheduled backup is due within an hour or completed within the previous hour.
+In an interactive terminal, `frost backup` asks for confirmation if a scheduled backup is due within an hour or completed within the previous hour. For schedules less than four hours apart, the window is a quarter of the interval.
+
+While another computer that shares the storage deletes snapshots, a manual backup stops with a message, and a scheduled one waits up to an hour.
 
 ### What's backed up
 
@@ -212,8 +214,25 @@ Displays repository configuration, key fingerprints, storage use, scheduler stat
 |---|---|
 | `--verify` | Checks a sample of chunks now and compares the chunk list with storage |
 | `-a`, `--all` | Lists all snapshots in storage |
+| `--json` | Prints the status as JSON on stdout, with every snapshot |
 
 When several computers share the storage, a `computer` column names the one that took each snapshot, and the `protected` row counts only this computer's. Narrow terminals leave out the `new` column to make room.
+
+### JSON output
+
+Times are UTC and sizes are bytes. Later versions may add fields but don't rename or remove any. If the storage can't be opened, the object holds only `version` and `error`, and the command exits with `1`.
+
+| Field | Contents |
+|---|---|
+| `version` | Frost's version |
+| `storage` | `name`, `used_bytes`, `quota_bytes` and `message`. The last three are `null` when the storage doesn't report them |
+| `last_backup` | `ok`, `time`, `snapshot`, `unchanged`, `skipped`, `kept`, `not_found` and `error`, or `null` before the first backup |
+| `last_scheduled_error` | `time` and `error` of a scheduled run that failed before it reached the backups, or `null` |
+| `next_backup` | `state` (`scheduled`, `soon`, `overdue`, `off`, `missing` or `invalid`) and `time`, which is set only for `scheduled` |
+| `health` | `ok`, `time`, `checked`, `known` and `problems` from the last check, or `null`. `known` means an earlier check already reported every problem |
+| `missing_snapshots` | Number of snapshots that disappeared from storage since the last look |
+| `unreadable_snapshots` | IDs of snapshots with damaged headers |
+| `snapshots` | Newest first, each with `id`, `time`, `computer`, `this_computer`, `paths`, `files`, `bytes` and `new_bytes` |
 
 ## `frost browse`
 
@@ -222,10 +241,53 @@ Opens the interactive terminal snapshot browser.
 | Screen | Keys |
 |---|---|
 | Home | `[enter]` Browse, `[r]` Refresh |
-| Snapshots | `[enter]` Open snapshot, `[d]` Diff with the same computer's previous snapshot, `[m]` Mark snapshot, `[d]` Diff against marked |
-| Files | `[enter]` Open folder, `[←]` Parent folder, `[space]` Toggle selection, `[a]` Select/unselect all, `[c]` Clear selection, `[r]` Restore |
+| Snapshots | `[enter]` Open snapshot, `[d]` Diff with the same computer's previous snapshot, `[m]` Mark snapshot, `[d]` Diff against marked, `[x]` Delete snapshot |
+| Files | `[enter]` Open folder, `[←]` Parent folder, `[space]` Toggle selection, `[a]` Select/unselect all, `[c]` Clear selection, `[r]` Restore, `[/]` Find by name |
+| Find | Type part of a name, or of a path with a `/`. `[↑]` `[↓]` Move, `[enter]` Go to the item, `[esc]` Close |
+| Delete | `[y]` Delete, `[esc]` Keep the snapshot |
 | Restore | `[1]` `[2]` `[3]` Select destination mode, `[enter]` Confirm restore, `[y]` Confirm overwrite, `[esc]` Cancel |
 | Global | `[h]` Help, `[s]` Settings, `[v]` Toggle fingerprint, `[esc]` Back, `[q]` Quit |
+
+## `frost delete <snapshots...>`
+
+Deletes snapshots and the data no other snapshot uses. It lists what goes and how much space that frees, then asks. Deleting can't be undone.
+
+| Flag | Description |
+|---|---|
+| `-n`, `--dry-run` | Shows what would be deleted without deleting it |
+| `-y`, `--yes` | Deletes without asking. Required when there's no terminal to ask in |
+
+Snapshots are named by ID or by the start of one. `latest` and times aren't accepted, because they mean a different snapshot from one day to the next. Any computer's snapshots can be deleted from any computer that shares the storage.
+
+The freed size is an estimate before compression. The storage may take a while to show it.
+
+### Stopped deletions
+
+A deletion that stops partway takes the snapshot off the list first, so what's left never looks like a working snapshot. Running the same command again finishes it, and so does any later deletion from any computer.
+
+### Damaged snapshots
+
+Frost has to read the file list of every snapshot that stays. If one is missing or damaged, nothing is deleted, and the error names the snapshot. It can't be restored, so delete it as well.
+
+### Older versions
+
+The first deletion raises the repository's format version. Frost v0.1.0 doesn't look for deletions, so it refuses that storage with "repository format v3 isn't supported". Update Frost on every computer that shares the storage first, and don't delete while one of them is still backing up with v0.1.0.
+
+### Deleting old snapshots automatically
+
+The `keep.*` settings delete this computer's old snapshots after each full backup that passes its check. All three are `0` by default, which keeps everything.
+
+| Setting | Keeps |
+|---|---|
+| `keep.daily` | The newest snapshot of each of the last N days that have one |
+| `keep.weekly` | The newest snapshot of each of the last N weeks that have one, starting on Monday |
+| `keep.monthly` | The newest snapshot of each of the last N months that have one |
+
+A snapshot stays if any setting keeps it. Snapshots from the last 24 hours always stay, and so does the newest one. Snapshots of different folders are counted separately, so a backup with a folder missing doesn't replace a complete one. Other computers' snapshots are never touched.
+
+`frost backup --dry-run` lists the snapshots the next backup would delete. When another computer is using the storage, a scheduled run tries again for 10 minutes. A problem while deleting shows as a warning and doesn't fail the backup.
+
+The first automatic deletion locks out older versions as well, so update every computer before you turn this on.
 
 ## `frost update`
 
@@ -270,7 +332,12 @@ You can edit `config.toml` in any text editor. The next CLI command applies chan
 | `schedule.time` | `15:00` | Local run time (`HH:MM`). Interval schedules offset from this time |
 | `schedule.day` | `sunday` | Day of week for weekly schedules |
 | `schedule.catch_up` | `true` | Runs missed backups after system wakes from sleep or boot |
+| `keep.daily` | `0` | Days to keep a snapshot for. See [Deleting old snapshots automatically](#deleting-old-snapshots-automatically) |
+| `keep.weekly` | `0` | Weeks to keep a snapshot for |
+| `keep.monthly` | `0` | Months to keep a snapshot for |
 | `verify.sample` | `20` | Number of chunks validated after backup. Set `0` to disable |
+| `notify.failed` | `true` | Shows a desktop notification when a scheduled backup fails |
+| `upload.limit` | `0` | Most upload speed to use, in megabits per second. `0` means no limit. Doesn't apply to local drives |
 | `update.auto` | `true` | Installs verified updates after scheduled runs |
 | `storage.backend` | | `permafrost`, `s3`, `sftp` or `local` |
 | `storage.sftp.host` | | SSH hostname or SSH config host alias |
@@ -289,7 +356,7 @@ You can edit `config.toml` in any text editor. The next CLI command applies chan
 
 ### Moving backups
 
-To move your backups, copy the whole repository folder (`frost.repo`, `chunks/`, `snapshots/` and `trees/`) to the new place. Then point Frost at it with `frost config set` or `frost init`. `frost config set` checks that the new location holds the same repository and that your key opens it before saving.
+To move your backups, copy the whole repository folder to the new place, with `frost.repo`, `chunks/`, `snapshots/`, `trees/` and, if it's there, `deletions/`. Don't copy it while a backup or deletion runs. Then point Frost at it with `frost config set` or `frost init`. `frost config set` checks that the new location holds the same repository and that your key opens it before saving.
 
 ### Environment variables
 
@@ -338,6 +405,10 @@ Scheduled jobs run `frost backup --scheduled`, writing log messages to `frost.lo
 ### Missed runs
 
 With `schedule.catch_up` on, a backup missed while the computer was asleep or off runs once when it's back, however many runs it missed. Scheduled runs also wait up to five minutes for the network and up to an hour for another Frost process to finish.
+
+### Failure notifications
+
+When a scheduled backup fails, Frost shows a desktop notification with the reason, at most once a day until a backup works again. Linux needs `notify-send`. On Windows the notification appears under Windows PowerShell, and on macOS under Script Editor. Set `notify.failed` to `false` to turn it off.
 
 ## Exit codes
 
